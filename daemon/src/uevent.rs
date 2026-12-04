@@ -82,7 +82,11 @@ fn active(data: &[u8]) -> Option<Event> {
         None
     }
 }
-pub async fn listen(sock: Netlink, events: broadcast::Sender<Event>) -> io::Result<()> {
+pub async fn listen(
+    sock: Netlink,
+    events: broadcast::Sender<Event>,
+    stats: &crate::state::Stats,
+) -> io::Result<()> {
     let mut last = None;
     loop {
         let p = match sock.packet().await {
@@ -90,7 +94,9 @@ pub async fn listen(sock: Netlink, events: broadcast::Sender<Event>) -> io::Resu
             r => r?,
         };
         if let Some(Event::Radio(id)) = active(&p) {
-            let key = (boot() / 1000, id);
+            let now = boot();
+            stats.borrow_mut().radio.received(id, now);
+            let key = (now / 1000, id);
             if last.replace(key) != Some(key) {
                 let _ = events.send(Event::Radio(id));
             }

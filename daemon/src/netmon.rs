@@ -1,7 +1,7 @@
 use crate::clock::{checked, owned, short, LocalFuture};
 use std::{
     collections::BTreeMap,
-    ffi::CStr,
+    ffi::{CStr, CString},
     io,
     mem::{size_of, zeroed},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
@@ -164,18 +164,47 @@ pub struct NetworkInfo {
     pub labels: BTreeMap<u32, u32>,
 }
 pub fn net_type(iface: &str) -> Option<&'static str> {
-    match iface {
+    let name = iface.strip_prefix("v4-").unwrap_or(iface);
+    match name {
         "" => None,
-        name if name.starts_with("rmnet") || name.starts_with("ccmni") => Some("mobile"),
+        name if ["rmnet", "ccmni", "seth_lte", "sipa_eth"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix)) =>
+        {
+            Some("mobile")
+        }
         name if name.starts_with("wlan") => Some("wifi"),
         _ => Some("other"),
     }
 }
 impl NetworkInfo {
+    fn from_interface(iface: String, index: u32, lookup: impl FnOnce(&str) -> u32) -> Self {
+        let base = iface.strip_prefix("v4-");
+        let index = base.map_or(index, lookup);
+        let key = match net_type(&iface) {
+            Some("mobile") => "mobile",
+            Some("wifi") => "wifi",
+            _ => base.unwrap_or(&iface),
+        }
+        .to_owned();
+        Self {
+            key,
+            iface,
+            index,
+            labels: BTreeMap::new(),
+        }
+    }
+
     pub fn matches(&self, label: Option<u32>) -> bool {
-        label
-            .and_then(|id| self.labels.get(&id))
-            .map_or(self.key == "mobile", |i| *i == self.index)
+        if let Some(id) = label.filter(|&id| id >= 100) {
+            if let Some(&index) = self.labels.get(&id) {
+                return index == self.index;
+            }
+        }
+        match label {
+            Some(1) => net_type(&self.iface) == Some("wifi"),
+            _ => net_type(&self.iface) == Some("mobile"),
+        }
     }
 }
 pub trait Identify {
@@ -203,26 +232,20 @@ async fn identify(addr: IpAddr) -> io::Result<Option<NetworkInfo>> {
     let iface = unsafe { CStr::from_ptr(name.as_ptr()) }
         .to_string_lossy()
         .into_owned();
-    let mut key = iface.clone();
-    let kind = net_type(&iface);
-    if kind == Some("mobile") {
-        key = "mobile".into();
-    }
-    if kind == Some("wifi") {
-        key = "wifi".into();
+    let mut network = NetworkInfo::from_interface(iface, index, |base| {
+        // The kernel name came from if_indextoname, so it contains no interior NUL.
+        let name = CString::new(base).unwrap();
+        unsafe { libc::if_nametoindex(name.as_ptr()) }
+    });
+    if net_type(&network.iface) == Some("wifi") && network.index != 0 {
         let routes = Netlink::dump(26, 12).await.unwrap_or_default();
         let neighbors = Netlink::dump(30, 12).await.unwrap_or_default();
-        if let Some(mac) = gateway_mac(index, &routes, &neighbors, addr.is_ipv6()) {
-            key = format!("wifi:{mac}");
+        if let Some(mac) = gateway_mac(network.index, &routes, &neighbors, addr.is_ipv6()) {
+            network.key = format!("wifi:{mac}");
         }
     }
-    let labels = rule_labels(&Netlink::dump(34, 12).await.unwrap_or_default());
-    Ok(Some(NetworkInfo {
-        key,
-        iface,
-        index,
-        labels,
-    }))
+    network.labels = rule_labels(&Netlink::dump(34, 12).await.unwrap_or_default());
+    Ok(Some(network))
 }
 fn rule_labels(rules: &[Vec<u8>]) -> BTreeMap<u32, u32> {
     let mut labels = BTreeMap::new();

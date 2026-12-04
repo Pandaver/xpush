@@ -9,11 +9,17 @@ RUN curl --fail --show-error --location --retry 4 \
     && unzip -q /tmp/ndk.zip 'android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/*' -d /opt \
     && rm /tmp/ndk.zip
 
+RUN rustup target add x86_64-linux-android
+
 ENV PATH="/opt/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin:${PATH}" \
-    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android34-clang \
+    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=aarch64-linux-android31-clang \
     CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
-    CC_aarch64_linux_android=aarch64-linux-android34-clang \
+    CC_aarch64_linux_android=aarch64-linux-android31-clang \
     AR_aarch64_linux_android=llvm-ar \
+    CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=x86_64-linux-android31-clang \
+    CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+    CC_x86_64_linux_android=x86_64-linux-android31-clang \
+    AR_x86_64_linux_android=llvm-ar \
     CARGO_TARGET_DIR=/target
 WORKDIR /src
 

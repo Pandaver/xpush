@@ -508,6 +508,7 @@ impl Engine {
                 Ready::Alarm => {}
                 Ready::Network(Event::Radio(id)) => {
                     if net.matches(id) {
+                        self.stats.borrow_mut().radio.matched += 1;
                         ping = hb.radio(self.clock.now());
                     }
                 }

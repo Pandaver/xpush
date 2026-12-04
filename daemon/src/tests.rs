@@ -90,7 +90,7 @@ impl netmon::Identify for FakeNet {
                 key: "mobile".into(),
                 iface: "rmnet0".into(),
                 index: 5,
-                labels: BTreeMap::from([(15, 5), (18, 4)]),
+                labels: BTreeMap::from([(115, 5), (118, 4)]),
             }))
         })
     }
@@ -248,9 +248,10 @@ async fn replay_scenario() {
     );
     assert_eq!(request["icon_path"], request["small_icon_path"]);
     clock.set(180_000);
-    events.send(netmon::Event::Radio(Some(18))).unwrap();
-    events.send(netmon::Event::Radio(Some(15))).unwrap();
+    events.send(netmon::Event::Radio(Some(118))).unwrap();
+    events.send(netmon::Event::Radio(Some(115))).unwrap();
     assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    assert_eq!(stats.borrow().radio.matched, 1);
     send(&mut peer, json!({"t":"P"})).await;
     // An acknowledged message orders the P before the next virtual clock jump.
     post.results
@@ -266,17 +267,17 @@ async fn replay_scenario() {
     send(&mut peer, json!({"t":"P"})).await;
     observed(|| stats.borrow().nets["mobile"].successes == 2).await;
     clock.set(600_000);
-    events.send(netmon::Event::Radio(Some(15))).unwrap();
+    events.send(netmon::Event::Radio(Some(115))).unwrap();
     assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
     send(&mut peer, json!({"t":"P"})).await;
     observed(|| stats.borrow().nets["mobile"].successes == 3).await;
     clock.set(840_000);
-    events.send(netmon::Event::Radio(Some(15))).unwrap();
+    events.send(netmon::Event::Radio(Some(115))).unwrap();
     assert!(timeout(Duration::from_millis(20), peer.next())
         .await
         .is_err());
     clock.set(960_000);
-    events.send(netmon::Event::Radio(Some(15))).unwrap();
+    events.send(netmon::Event::Radio(Some(115))).unwrap();
     assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
     send(&mut peer, json!({"t":"P"})).await;
     observed(|| stats.borrow().nets["mobile"].t == 360).await;
@@ -515,6 +516,9 @@ fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
         "pid",
         "version",
         "started_at",
+        "device",
+        "root",
+        "radio",
         "connected",
         "connected_since",
         "auth_failed",

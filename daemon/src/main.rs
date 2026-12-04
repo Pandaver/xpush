@@ -2,6 +2,7 @@ mod clock;
 mod conn;
 mod control;
 mod delivery;
+mod diagnostics;
 mod heartbeat;
 mod icons;
 mod log;
@@ -82,7 +83,7 @@ async fn run(
             stats.borrow_mut().uevent_active = true;
             let (tx, st, logger) = (events.clone(), stats.clone(), log.clone());
             tokio::task::spawn_local(async move {
-                if let Err(e) = uevent::listen(sock, tx).await {
+                if let Err(e) = uevent::listen(sock, tx, &st).await {
                     st.borrow_mut().uevent_active = false;
                     state::report(&st, &logger, &format!("uevent: {e}"));
                 }

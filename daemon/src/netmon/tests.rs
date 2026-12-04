@@ -6,6 +6,10 @@ fn status_network_type_follows_the_interface() {
         ("wlan0", Some("wifi")),
         ("rmnet_data0", Some("mobile")),
         ("ccmni1", Some("mobile")),
+        ("seth_lte0", Some("mobile")),
+        ("sipa_eth2", Some("mobile")),
+        ("v4-wlan0", Some("wifi")),
+        ("v4-rmnet_data0", Some("mobile")),
         ("tun0", Some("other")),
     ] {
         assert_eq!(net_type(name), expected);
@@ -24,25 +28,62 @@ fn android_policy_maps_only_matching_low_bits_and_table() {
         r[7] = 1;
         field(&mut r, 15, &table.to_ne_bytes());
         field(&mut r, 16, &mask.to_ne_bytes());
-        field(&mut r, 10, &0x10042u32.to_ne_bytes());
+        field(&mut r, 10, &0x10064u32.to_ne_bytes());
         r
     };
     let labels = rule_labels(&[rule(254, 0xffff), rule(1123, 0xff00), rule(1055, 0xffff)]);
-    assert_eq!(labels, BTreeMap::from([(0x42, 55)]));
+    assert_eq!(labels, BTreeMap::from([(100, 55)]));
     let mut net = NetworkInfo {
-        key: "mobile".into(),
+        iface: "rmnet0".into(),
         index: 55,
         labels,
         ..Default::default()
     };
-    assert!(net.matches(Some(0x42)));
+    assert!(net.matches(Some(100)));
     assert!(net.matches(None));
     assert!(net.matches(Some(600)));
     net.index = 1;
-    assert!(!net.matches(Some(0x42)));
-    net.key = "wifi".into();
+    assert!(!net.matches(Some(100)));
+    net.iface = "wlan0".into();
     assert!(!net.matches(None));
     assert!(!net.matches(Some(600)));
+}
+#[test]
+fn transport_labels_match_only_their_own_network() {
+    for (iface, mobile, wifi) in [
+        ("v4-sipa_eth0", true, false),
+        ("v4-wlan0", false, true),
+        ("tun0", false, false),
+    ] {
+        let net = NetworkInfo {
+            iface: iface.into(),
+            index: 7,
+            labels: BTreeMap::from([(0, 7), (1, 7), (99, 7), (100, 7), (101, 8)]),
+            ..Default::default()
+        };
+        assert_eq!(net.matches(Some(0)), mobile);
+        assert_eq!(net.matches(Some(1)), wifi);
+        assert_eq!(net.matches(Some(99)), mobile);
+        assert!(net.matches(Some(100)));
+        assert!(!net.matches(Some(101)));
+        assert_eq!(net.matches(Some(102)), mobile);
+    }
+}
+#[test]
+fn clat_uses_the_underlying_link_for_its_key_and_policy_rules() {
+    for (base, key) in [("wlan0", "wifi"), ("seth_lte1", "mobile"), ("tun0", "tun0")] {
+        let link = format!("v4-{base}");
+        let mut net = NetworkInfo::from_interface(link.clone(), 40, |name| {
+            assert_eq!(name, base);
+            7
+        });
+        assert_eq!(net.iface, link);
+        assert_eq!(net.key, key);
+        assert_eq!(net.index, 7);
+        net.labels = BTreeMap::from([(100, 40), (101, 7)]);
+        assert!(!net.matches(Some(100)));
+        assert!(net.matches(Some(101)));
+    }
 }
 #[test]
 fn gateway_mac_uses_matching_interface_table_family_and_default() {

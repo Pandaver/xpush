@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([ValidateSet('arm64', 'x86_64')][string]$Abi = 'arm64')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -9,7 +9,8 @@ $dist = [IO.Directory]::CreateDirectory((Join-Path $root 'dist')).FullName
 $dex = Get-Item -LiteralPath (Join-Path $dist 'notifier.dex') -ErrorAction Stop
 $props = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $module 'module.prop') | ConvertFrom-StringData
 if ($props.version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid module version' }
-$zip = Join-Path $dist ("xpush-" + $props.version + ".zip")
+$suffix = if ($Abi -eq 'x86_64') { '-x86_64' } else { '' }
+$zip = Join-Path $dist ("xpush-" + $props.version + $suffix + ".zip")
 $stage = [IO.Directory]::CreateDirectory((Join-Path $dist ("pack-" + [guid]::NewGuid()))).FullName
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 try {
@@ -25,7 +26,8 @@ try {
     }
     $clang = Join-Path $ndk "toolchains/llvm/prebuilt/$prebuiltClang"
     $waiter = Join-Path $stage 'service-wait'
-    & $clang --target=aarch64-linux-android34 -Os -Wall -Wextra -Werror '-Wl,-s' '-Wl,-z,max-page-size=16384' (Join-Path $PSScriptRoot 'service-wait.c') -o $waiter
+    $target = if ($Abi -eq 'x86_64') { 'x86_64-linux-android31' } else { 'aarch64-linux-android31' }
+    & $clang "--target=$target" -Os -Wall -Wextra -Werror '-Wl,-s' '-Wl,-z,max-page-size=16384' (Join-Path $PSScriptRoot 'service-wait.c') -o $waiter
     if ($LASTEXITCODE) { throw "Building service-wait failed ($LASTEXITCODE)" }
 
     $files = [ordered]@{}
@@ -35,8 +37,9 @@ try {
     }
     $files.Add('notifier.dex', $dex.FullName)
     $files.Add('bin/service-wait', $waiter)
-    $daemon = Join-Path $dist 'xpushd'
+    $daemon = Join-Path $dist "xpushd$suffix"
     if (-not (Test-Path -LiteralPath $daemon -PathType Leaf)) {
+        if ($Abi -eq 'x86_64') { throw "Missing emulator binary: $daemon" }
         Write-Warning 'dist/xpushd missing: packaging a placeholder. This ZIP cannot run the daemon.'
         $daemon = Join-Path $stage 'xpushd'
         [IO.File]::WriteAllText($daemon, "#!/system/bin/sh`necho 'xpushd binary missing' >&2`nexit 78`n", $utf8)

@@ -18,7 +18,7 @@ try {
     $jar = Join-Path $out 'notifier.jar'
     & jar cf $jar -C $classes .
     if ($LASTEXITCODE) { throw "jar exited $LASTEXITCODE" }
-    & java -cp $d8 com.android.tools.r8.D8 --release --min-api 34 --lib $android --output $out $jar
+    & java -cp $d8 com.android.tools.r8.D8 --release --min-api 31 --lib $android --output $out $jar
     if ($LASTEXITCODE) { throw "D8 exited $LASTEXITCODE" }
     $dex = Join-Path $dist 'notifier.dex'
     $built = Join-Path $out 'classes.dex'

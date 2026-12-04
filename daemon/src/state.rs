@@ -1,5 +1,6 @@
 use crate::{
     clock::wall,
+    diagnostics::{Device, Radio, Root},
     heartbeat::{restore_locks, Limits, Networks},
     log::Log,
 };
@@ -199,6 +200,9 @@ pub struct Status {
     pub pid: u32,
     pub version: &'static str,
     pub started_at: u64,
+    pub device: Device,
+    pub root: Root,
+    pub radio: Radio,
     pub connected: bool,
     pub connected_since: Option<u64>,
     pub auth_failed: bool,
@@ -283,6 +287,9 @@ impl Status {
             pid: std::process::id(),
             version: env!("CARGO_PKG_VERSION"),
             started_at: wall(),
+            device: Device::read(),
+            root: Root::detect(Path::new("/data/adb")),
+            radio: Radio::default(),
             connected: false,
             connected_since: None,
             auth_failed: false,

@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([switch]$Test)
+param(
+    [switch]$Test,
+    [ValidateSet('arm64', 'x86_64')][string]$Abi = 'arm64'
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $image = 'xpush-android-build:r27d-rust1.90'
@@ -18,6 +21,8 @@ if ($Test) {
     & docker run --rm --platform linux/amd64 @mounts $image cargo test --locked
     if ($LASTEXITCODE -ne 0) { throw 'Linux host tests failed' }
 }
-& docker run --rm --platform linux/amd64 @mounts $image sh -ec 'cargo build --locked --release --target aarch64-linux-android && install -m 0755 /target/aarch64-linux-android/release/xpushd /dist/xpushd && wc -c /dist/xpushd && file /dist/xpushd'
+$target = if ($Abi -eq 'x86_64') { 'x86_64-linux-android' } else { 'aarch64-linux-android' }
+$binary = if ($Abi -eq 'x86_64') { 'xpushd-x86_64' } else { 'xpushd' }
+& docker run --rm --platform linux/amd64 @mounts $image sh -ec 'cargo build --locked --release --target "$1" && install -m 0755 "/target/$1/release/xpushd" "/dist/$2" && wc -c "/dist/$2" && file "/dist/$2"' -- $target $binary
 if ($LASTEXITCODE -ne 0) { throw 'Android release build failed' }
 
