@@ -7,6 +7,8 @@
 2. 在站点“配置文件”里把 `proxy_send_timeout` 和 `proxy_read_timeout` 从默认的 600s 改成 7200s（**必须**）；
 3. 可选：加上下面的 TLS 会话复用三行。
 
+**宝塔反代建站后请核对管理路径的两个请求头。** `Host` 应保留外部域名，否则浏览器登录可能返回 403。`X-Real-IP` 应由 nginx 覆盖为 `$remote_addr`，否则按 IP 的登录限速会失效或把多个用户计入同一地址。保持后端端口仅在回环地址发布。
+
 下面是手写配置时的完整参考（`server { … }` 内）：
 
 ```nginx
@@ -30,6 +32,20 @@
     }
 
     location /api/ {
+        proxy_pass http://127.0.0.1:18900;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        client_max_body_size 128k;
+    }
+
+    location = /admin {
+        proxy_pass http://127.0.0.1:18900;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        client_max_body_size 128k;
+    }
+
+    location ^~ /admin/ {
         proxy_pass http://127.0.0.1:18900;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

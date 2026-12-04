@@ -21,11 +21,13 @@ type slot struct {
 	nextID   atomic.Uint64
 	latestID uint64
 	active   *session
+	sessions map[*session]bool
 }
 
 type session struct {
 	id            uint64
 	device        string
+	hash          string
 	conn          *websocket.Conn
 	ctx           context.Context
 	cancel        context.CancelCauseFunc
@@ -37,6 +39,7 @@ type session struct {
 }
 
 var (
+	errRevoked  = errors.New("revoked")
 	errReplaced = errors.New("replaced")
 	errWrite    = errors.New("write_failed")
 	errStorage  = errors.New("database_error")
@@ -89,8 +92,13 @@ func (s *Server) logConfirmations(device string, confirmed []store.Confirmation,
 }
 
 func (s *Server) activate(sl *slot, ss *session, hello protocol.Request) error {
+	s.authMu.RLock()
+	defer s.authMu.RUnlock()
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
+	if s.auth.Devices[ss.hash] != ss.device {
+		return errRevoked
+	}
 	if ss.id <= sl.latestID {
 		return errReplaced
 	}
@@ -130,18 +138,31 @@ func (ss *session) read(timeout time.Duration) (protocol.Request, error) {
 	}
 }
 
-func (s *Server) websocket(w http.ResponseWriter, r *http.Request, id string) {
+func (s *Server) websocket(w http.ResponseWriter, r *http.Request, hash string) {
 	s.wsHandlers.Add(1)
 	defer s.wsHandlers.Done()
+	// Registration and the HTTP upgrade share the same credential snapshot.
+	s.authMu.RLock()
+	id := s.auth.Devices[hash]
+	if id == "" {
+		s.authMu.RUnlock()
+		fail(w, 401, "unauthorized")
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
+		s.authMu.RUnlock()
 		return
 	}
 	conn.SetReadLimit(16 << 10)
 	ctx, cancel := context.WithCancelCause(r.Context())
-	sl := s.slots[id]
+	sl := s.slot(id, true)
 	now := time.Now()
-	ss := &session{id: sl.nextID.Add(1), device: id, conn: conn, ctx: ctx, cancel: cancel, start: now, lastActivity: now, wake: make(chan struct{}, 1)}
+	ss := &session{id: sl.nextID.Add(1), device: id, hash: hash, conn: conn, ctx: ctx, cancel: cancel, start: now, lastActivity: now, wake: make(chan struct{}, 1)}
+	sl.mu.Lock()
+	sl.sessions[ss] = true
+	sl.mu.Unlock()
+	s.authMu.RUnlock()
 	s.log.Info("connected", "device", id, "connection_id", ss.id)
 	var writer sync.WaitGroup
 	defer func() {
@@ -149,6 +170,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request, id string) {
 		conn.CloseNow()
 		writer.Wait()
 		sl.mu.Lock()
+		delete(sl.sessions, ss)
 		if sl.active != nil && sl.active.id == ss.id {
 			sl.active = nil
 		}
@@ -218,7 +240,12 @@ func (s *Server) handle(sl *slot, ss *session, req protocol.Request, idle time.D
 		if req.Seq == nil || *req.Seq < 1 {
 			return protocol.ErrFrame
 		}
-		// Replacement and state-changing frames share the same per-device lock.
+		// Keep revocation and replacement ordered with acknowledgment writes.
+		s.authMu.RLock()
+		defer s.authMu.RUnlock()
+		if s.auth.Devices[ss.hash] != ss.device {
+			return errRevoked
+		}
 		sl.mu.Lock()
 		defer sl.mu.Unlock()
 		if sl.active == nil || sl.active.id != ss.id {

@@ -18,6 +18,7 @@ func (s *Store) Heartbeat(ctx context.Context, device string, at int64, interval
 }
 
 type DeviceStatus struct {
+	Name           string   `json:"name"`
 	ID             string   `json:"id"`
 	Online         bool     `json:"online"`
 	ConnectedSince *int64   `json:"connected_since"`
@@ -25,15 +26,6 @@ type DeviceStatus struct {
 	Heartbeats     int64    `json:"heartbeats_24h"`
 	AvgInterval    *float64 `json:"avg_interval_ms"`
 	Pending        int64    `json:"pending"`
-}
-
-func (s *Store) Device(ctx context.Context, id string, now time.Time) (DeviceStatus, error) {
-	d := DeviceStatus{ID: id}
-	err := s.db.QueryRowContext(ctx, `SELECT (SELECT last_heartbeat FROM devices WHERE id=?),
-		(SELECT count(*) FROM queue WHERE device=? AND expires>?),
-		count(*),avg(interval_ms) FROM heartbeats WHERE device=? AND ts>=?`,
-		id, id, now.UnixMilli(), id, now.Add(-24*time.Hour).UnixMilli()).Scan(&d.LastHeartbeat, &d.Pending, &d.Heartbeats, &d.AvgInterval)
-	return d, err
 }
 
 type Stats struct {
@@ -54,7 +46,7 @@ func (s *Store) Stats(ctx context.Context, now time.Time) (Stats, error) {
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM history WHERE ts>=?", cutoff).Scan(&out.Sent); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT result,count(*) FROM history WHERE acked>=? GROUP BY result", cutoff)
+		rows, err := tx.QueryContext(ctx, "SELECT coalesce(result,''),count(*) FROM history WHERE acked>=? GROUP BY coalesce(result,'')", cutoff)
 		if err != nil {
 			return err
 		}
@@ -79,7 +71,7 @@ func (s *Store) Stats(ctx context.Context, now time.Time) (Stats, error) {
 		}
 		return tx.QueryRowContext(ctx, `WITH ranked AS (
 			SELECT max(0,acked-ts) AS ms,row_number() OVER (ORDER BY acked-ts) AS rank
-			FROM history WHERE acked>=? AND result='')
+			FROM history WHERE acked>=? AND coalesce(result,'')='')
 			SELECT max(CASE WHEN rank=? THEN ms END),max(CASE WHEN rank=? THEN ms END),max(ms) FROM ranked`,
 			cutoff, (out.Delivered+1)/2, (out.Delivered*95+99)/100).Scan(&out.Latency.P50, &out.Latency.P95, &out.Latency.Max)
 	})

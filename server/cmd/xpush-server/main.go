@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,6 +27,19 @@ func main() {
 	}
 	flag.StringVar(&path, "config", path, "TOML configuration file")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		if flag.NArg() != 1 || flag.Arg(0) != "hash-password" {
+			fmt.Fprintln(os.Stderr, "unexpected positional argument")
+			os.Exit(2)
+		}
+		hash, err := config.HashPassword(os.Stdin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(hash)
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, log, path); err != nil {
@@ -44,7 +58,10 @@ func run(ctx context.Context, log *slog.Logger, path string) error {
 		return err
 	}
 	defer db.Close()
-	app := server.New(db, cfg, log)
+	app, err := server.New(db, cfg, log)
+	if err != nil {
+		return err
+	}
 	listen := net.ListenConfig{KeepAlive: -1}
 	ln, err := listen.Listen(ctx, "tcp", cfg.Listen)
 	if err != nil {

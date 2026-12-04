@@ -50,14 +50,22 @@ func token() string { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString
 
 func setup(t *testing.T, rate int) *fixture {
 	t.Helper()
+	return setupWithHash(t, rate, "")
+}
+
+func setupWithHash(t *testing.T, rate int, hash string) *fixture {
+	t.Helper()
 	f := &fixture{api: token(), api2: token(), device: token(), logs: &logBuffer{}}
 	db, err := store.Open(filepath.Join(t.TempDir(), "xpush.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	c := config.Config{RateLimit: rate, QueueLimit: 1000, API: []config.Credential{{Name: "first", Token: f.api}, {Name: "second", Token: f.api2}}, Devices: []config.Device{{ID: "one", Token: f.device}, {ID: "two", Token: token()}}}
-	f.app = New(db, c, slog.New(slog.NewJSONHandler(f.logs, nil)))
+	c := config.Config{AdminPasswordHash: hash, RateLimit: rate, QueueLimit: 1000, API: []config.Credential{{Name: "first", Token: f.api}, {Name: "second", Token: f.api2}}, Devices: []config.Device{{ID: "one", Token: f.device}, {ID: "two", Token: token()}}}
+	f.app, err = New(db, c, slog.New(slog.NewJSONHandler(f.logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.http = httptest.NewServer(f.app)
 	t.Cleanup(f.app.WaitConnections)
 	t.Cleanup(f.http.Close)
@@ -232,7 +240,7 @@ func TestReplacementAndOrderedReplay(t *testing.T) {
 	f := setup(t, 120)
 	slow := f.dial(t)
 	// Wait until the older, incomplete handshake has a connection ID.
-	eventually(t, func() bool { return f.app.slots["one"].nextID.Load() == 1 })
+	eventually(t, func() bool { sl := f.app.slot("one", false); return sl != nil && sl.nextID.Load() == 1 })
 	old := f.dial(t)
 	epoch := hello(t, old, "", 0)
 	for i := 0; i < 4; i++ {
@@ -286,7 +294,7 @@ func TestAuthRateLimitAndExpiry(t *testing.T) {
 	f.request(t, "GET", "/api/stats", f.api, "", nil, 429)
 	f.request(t, "GET", "/api/stats", f.api2, "", nil, 200)
 	t0 := time.Now()
-	if !f.app.allow("clock", t0) || !f.app.allow("clock", t0.Add(time.Second)) || f.app.allow("clock", t0.Add(59*time.Second)) || !f.app.allow("clock", t0.Add(time.Minute)) || f.app.allow("clock", t0.Add(time.Minute)) {
+	if !f.app.allow(-1, t0) || !f.app.allow(-1, t0.Add(time.Second)) || f.app.allow(-1, t0.Add(59*time.Second)) || !f.app.allow(-1, t0.Add(time.Minute)) || f.app.allow(-1, t0.Add(time.Minute)) {
 		t.Fatal("rolling minute limit")
 	}
 }

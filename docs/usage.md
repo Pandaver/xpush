@@ -2,7 +2,7 @@
 
 ## 发消息
 
-接口 token 在服务器 `/opt/xpush/server/data/config.toml` 的 `[[api_tokens]]` 里（不要外传）。
+使用管理员为调用方创建的 API token。请在创建时保存完整值。
 
 ```bash
 curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' \
@@ -28,6 +28,14 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
 上传图标：`curl -X PUT -H "Authorization: Bearer <API_TOKEN>" --data-binary @logo.png https://push.example.com/api/icons/<名字>`（PNG ≤ 64 KiB、≤ 512×512）。
 查看状态：`GET /api/devices`、`GET /api/stats`（送达数、延迟、失败原因）。
 
+## 管理后台
+
+通过 HTTPS 打开 `https://push.example.com/admin/`，用管理员密码登录。首次启用时请按服务端说明生成密码哈希并重启。[开启管理后台](../server/README.md#开启管理后台)
+
+- 在 Token 页为调用方创建凭据，按需填写允许的包名和过期时间。设置包名限制后，仅允许发送和撤回指定包的推送。
+- 在设备页创建设备，复制一次性显示的 token 到该手机的 `/data/adb/xpush/config.toml`。重置会换发 token 并断开连接，更新手机配置后重新连接。作废还会清除待送达队列。
+- 在图标页上传和删除 PNG，在概览查看最近消息的状态和送达统计，在测试推送页发送或撤回消息。
+
 ## 手机端
 
 - 状态、配置、测试通知、日志：KernelSU-Next 管理器 → 模块 → XPush → WebUI。
@@ -41,4 +49,4 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
 
 - 部署目录 `/opt/xpush/server`，`docker compose up -d --build` 更新；日志 `docker compose logs -f`。
 - nginx（宝塔）要求见 `docs/nginx.md`，关键是 `/ws` 的 `proxy_read_timeout 7200s`。
-- 新增设备：在 config.toml 加一段 `[[devices]]`（`openssl rand -hex 32` 生成 token），重启容器，再把 token 写进那台手机的 `/data/adb/xpush/config.toml`。
+- 管理后台的设备和 API token 修改即时生效。

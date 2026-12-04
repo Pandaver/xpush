@@ -26,44 +26,118 @@ import (
 	"xpush/server/internal/store"
 )
 
+const Version = "0.3.0"
+
 type Server struct {
-	db           *store.Store
-	log          *slog.Logger
-	cfg          config.Config
-	api, devices config.Auth
-	limitsMu     sync.Mutex
-	hits         map[string][]time.Time
-	slots        map[string]*slot
-	wsHandlers   sync.WaitGroup
+	db         *store.Store
+	log        *slog.Logger
+	cfg        config.Config
+	started    time.Time
+	password   config.PasswordHash
+	pwTag      string
+	authMu     sync.RWMutex
+	auth       store.Credentials
+	limitsMu   sync.Mutex
+	hits       map[int64][]time.Time
+	login      loginLimiter
+	slotsMu    sync.Mutex
+	slots      map[string]*slot
+	wsHandlers sync.WaitGroup
 }
 
-func New(db *store.Store, c config.Config, log *slog.Logger) *Server {
-	s := &Server{db: db, cfg: c, log: log, hits: map[string][]time.Time{}, slots: map[string]*slot{}}
-	for _, a := range c.API {
-		s.api.Add(a.Name, a.Token)
+func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
+	s := &Server{db: db, log: log, started: time.Now(), hits: map[int64][]time.Time{}, slots: map[string]*slot{}}
+	if c.AdminPasswordHash != "" {
+		var err error
+		s.password, err = config.ParsePasswordHash(c.AdminPasswordHash)
+		if err != nil {
+			return nil, err
+		}
+		s.pwTag = config.Digest(c.AdminPasswordHash)[:16]
 	}
-	for _, d := range c.Devices {
-		s.devices.Add(d.ID, d.Token)
-		s.slots[d.ID] = &slot{}
+	ctx := context.Background()
+	if err := db.Import(ctx, c, log); err != nil {
+		return nil, err
 	}
-	return s
+	c.API, c.Devices = nil, nil
+	s.cfg = c
+	if err := s.reload(); err != nil {
+		return nil, err
+	}
+	if len(s.auth.API) == 0 || len(s.auth.Devices) == 0 {
+		log.Warn("missing_credentials", "api_tokens", len(s.auth.API), "devices", len(s.auth.Devices))
+	}
+	return s, nil
 }
 
-func (s *Server) allow(name string, now time.Time) bool {
+// Call under authMu after a committed mutation, even if the request was canceled.
+func (s *Server) reload() error {
+	auth, err := s.db.Credentials(context.Background(), time.Now().UnixMilli())
+	if err != nil {
+		s.auth = store.Credentials{}
+		return err
+	}
+	s.auth = auth
+	return nil
+}
+
+func (s *Server) slot(id string, create bool) *slot {
+	s.slotsMu.Lock()
+	defer s.slotsMu.Unlock()
+	if create && s.slots[id] == nil {
+		s.slots[id] = &slot{sessions: make(map[*session]bool)}
+	}
+	return s.slots[id]
+}
+
+func recentTimes(times []time.Time, cutoff time.Time) []time.Time {
+	for len(times) > 0 && !times[0].After(cutoff) {
+		times = times[1:]
+	}
+	return times
+}
+
+func (s *Server) allow(id int64, now time.Time) bool {
 	s.limitsMu.Lock()
 	defer s.limitsMu.Unlock()
-	h := s.hits[name]
-	cutoff := now.Add(-time.Minute)
-	i := 0
-	for i < len(h) && !h[i].After(cutoff) {
-		i++
-	}
-	h = h[i:]
+	h := recentTimes(s.hits[id], now.Add(-time.Minute))
 	if len(h) >= s.cfg.RateLimit {
 		return false
 	}
-	s.hits[name] = append(h, now)
+	s.hits[id] = append(h, now)
 	return true
+}
+
+func bearerHash(r *http.Request) string {
+	headers := r.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return ""
+	}
+	scheme, token, ok := strings.Cut(headers[0], " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return ""
+	}
+	return config.Digest(token)
+}
+
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, hash string) (store.TokenAuth, bool) {
+	s.authMu.RLock()
+	defer s.authMu.RUnlock()
+	a, ok := s.auth.API[hash]
+	now := time.Now()
+	if !ok || (a.ExpiresAt != nil && *a.ExpiresAt <= now.UnixMilli()) {
+		fail(w, 401, "unauthorized")
+		return a, false
+	}
+	if !s.allow(a.ID, now) {
+		fail(w, 429, "rate_limited")
+		return a, false
+	}
+	if err := s.db.UseToken(r.Context(), a.ID, now.UnixMilli()); err != nil {
+		s.dbError(w, err)
+		return a, false
+	}
+	return a, true
 }
 
 func reply(w http.ResponseWriter, status int, v any) {
@@ -77,18 +151,16 @@ func fail(w http.ResponseWriter, status int, reason string) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
-	header := r.Header.Get("Authorization")
-	if len(r.Header.Values("Authorization")) != 1 {
-		header = ""
+	if path == "/admin" || strings.HasPrefix(path, "/admin/") {
+		s.admin(w, r)
+		return
 	}
+	hash := bearerHash(r)
+	var auth store.TokenAuth
 	if path == "/api" || strings.HasPrefix(path, "/api/") {
-		name := s.api.Match(header)
-		if name == "" {
-			fail(w, 401, "unauthorized")
-			return
-		}
-		if !s.allow(name, time.Now()) {
-			fail(w, 429, "rate_limited")
+		var ok bool
+		auth, ok = s.authenticate(w, r, hash)
+		if !ok {
 			return
 		}
 	}
@@ -109,6 +181,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "method_not_allowed")
 		return
 	}
+	if len(auth.Packages) > 0 && path != "/api/send" && path != "/api/cancel" {
+		fail(w, 403, "token_restricted")
+		return
+	}
 	switch path {
 	case "/healthz":
 		if s.db.Ping(r.Context()) != nil {
@@ -117,14 +193,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, map[string]bool{"ok": true})
 	case "/ws":
-		id := s.devices.Match(header)
-		if id == "" {
-			fail(w, 401, "unauthorized")
-			return
-		}
-		s.websocket(w, r, id)
+		s.websocket(w, r, hash)
 	case "/api/send", "/api/cancel":
-		s.enqueue(w, r, path == "/api/cancel")
+		s.enqueue(w, r, path == "/api/cancel", auth)
 	case "/api/stats":
 		stats, err := s.db.Stats(r.Context(), time.Now())
 		if err != nil {
@@ -133,17 +204,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, stats)
 	case "/api/devices":
-		statuses := make([]store.DeviceStatus, 0, len(s.cfg.Devices))
-		now := time.Now()
-		for _, d := range s.cfg.Devices {
-			status, err := s.db.Device(r.Context(), d.ID, now)
-			if err != nil {
-				s.dbError(w, err)
-				return
-			}
-			status.ConnectedSince = s.slots[d.ID].since()
-			status.Online = status.ConnectedSince != nil
-			statuses = append(statuses, status)
+		devices, err := s.deviceList(r.Context(), true, "", time.Now())
+		if err != nil {
+			s.dbError(w, err)
+			return
+		}
+		statuses := make([]store.DeviceStatus, 0, len(devices))
+		for _, d := range devices {
+			statuses = append(statuses, d.DeviceStatus)
 		}
 		reply(w, 200, map[string]any{"devices": statuses})
 	default:
@@ -163,6 +231,10 @@ var iconName = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
 var packageName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$`)
 var shaPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
+func validIconName(name string) bool {
+	return name != "." && name != ".." && iconName.MatchString(name)
+}
+
 func readBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, bool) {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
 	if err != nil {
@@ -178,7 +250,7 @@ func readBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, bool) 
 }
 
 func (s *Server) putIcon(w http.ResponseWriter, r *http.Request, name string) {
-	if !iconName.MatchString(name) {
+	if !validIconName(name) {
 		fail(w, 400, "invalid_icon_name")
 		return
 	}
@@ -199,6 +271,9 @@ func (s *Server) putIcon(w http.ResponseWriter, r *http.Request, name string) {
 	if err != nil {
 		s.dbError(w, err)
 		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/admin/") {
+		s.log.Info("admin_icon_uploaded", "name", name, "sha", sha)
 	}
 	reply(w, 200, map[string]string{"sha": sha})
 }
@@ -321,15 +396,21 @@ func (in input) validate(cancel bool) string {
 		return "invalid_importance"
 	}
 	for _, name := range []string{in.Icon, in.SmallIcon} {
-		if name != "" && !iconName.MatchString(name) {
+		if name != "" && !validIconName(name) {
 			return "invalid_icon_name"
 		}
 	}
 	return ""
 }
 
-func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool) {
-	in, ok := parseInput(w, r)
+func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool, auth store.TokenAuth) {
+	var in input
+	var ok bool
+	if auth.ID == 0 {
+		ok = adminJSON(w, r, &in)
+	} else {
+		in, ok = parseInput(w, r)
+	}
 	if !ok {
 		return
 	}
@@ -359,19 +440,19 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool) {
 		fail(w, 400, "invalid_ttl")
 		return
 	}
-	var targets []string
-	if in.Device != "" {
-		if s.slots[in.Device] == nil {
-			fail(w, 400, "unknown_device")
-			return
-		}
-		targets = []string{in.Device}
-	} else {
-		for _, d := range s.cfg.Devices {
-			targets = append(targets, d.ID)
-		}
+	if len(auth.Packages) > 0 && !slices.Contains(auth.Packages, in.To) {
+		fail(w, 403, "package_not_allowed")
+		return
 	}
-	res, err := s.db.Enqueue(r.Context(), targets, m, in.Icon, in.SmallIcon, ts, ts+ttl*1000, s.cfg.QueueLimit)
+	res, err := s.db.Enqueue(r.Context(), in.Device, auth.ID, m, in.Icon, in.SmallIcon, ts, ts+ttl*1000, s.cfg.QueueLimit)
+	if errors.Is(err, store.ErrUnknownDevice) {
+		fail(w, 400, "unknown_device")
+		return
+	}
+	if errors.Is(err, store.ErrNoDevices) {
+		fail(w, 409, "no_devices")
+		return
+	}
 	if errors.Is(err, store.ErrIcon) {
 		fail(w, 400, "unknown_icon")
 		return
@@ -383,7 +464,16 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool) {
 	s.logDrops(res.Dropped)
 	for id, seq := range res.Seqs {
 		s.log.Info("enqueued", "device", id, "seq", seq, "id", res.ID, "op", m.Op)
-		s.slots[id].notify()
+		if sl := s.slot(id, false); sl != nil {
+			sl.notify()
+		}
+	}
+	if auth.ID == 0 {
+		event := "admin_send"
+		if cancel {
+			event = "admin_cancel"
+		}
+		s.log.Info(event, "id", res.ID, "devices", len(res.Seqs))
 	}
 	reply(w, 200, res)
 }
@@ -395,7 +485,16 @@ func (s *Server) logDrops(drops []store.Drop) {
 }
 
 func (s *Server) Cleanup(ctx context.Context) {
-	expired, err := s.db.Cleanup(ctx, time.Now())
+	now := time.Now()
+	s.login.cleanup(now)
+	s.limitsMu.Lock()
+	for id, h := range s.hits {
+		if len(recentTimes(h, now.Add(-time.Minute))) == 0 {
+			delete(s.hits, id)
+		}
+	}
+	s.limitsMu.Unlock()
+	expired, err := s.db.Cleanup(ctx, now, s.pwTag)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		s.log.Error("cleanup_failed", "error", err)
 		return

@@ -51,7 +51,10 @@
   token = "<随机 32 字节 hex>"
   ```
 - 数据库首次初始化时生成 `epoch`（随机 UUID），存在 meta 表；库重建后 epoch 改变，客户端据此重置 ack（见 §2.2）。
-- 所有 `/api/*` 都要 `Authorization: Bearer <api_token>`（`crypto/subtle` 常量时间比较，**不接受** URL 参数传 token），只有 `/healthz` 免鉴权。
+- 所有 `/api/*` 都要 `Authorization: Bearer <api_token>`（对出示的 token 取 SHA-256 后查有效凭据缓存，逐次校验期限，**不接受** URL 参数传 token）。`/healthz` 和后台静态资源可直接访问。
+- `/admin/` 以管理员密码登录，提供 token、设备、图标管理、送达统计和测试推送。配置可选 `admin_password_hash`，省略时管理 API 返回 503。会话 Cookie 仅限 HTTPS，绝对有效期 30 天。
+- SQLite 版本 2 新增 `api_tokens`、`device_credentials`、`admin_sessions`。凭据和会话只存哈希，凭据另存六位前缀。启动时仅导入未见过的 API token，以及 ID 和哈希均未见过的设备。已作废记录保留。配置凭据可为空，后台修改立即更新鉴权缓存。
+- `history` 保存目标包名与发送 token ID，`queue` 也记录 token ID 以便补回历史；后台发送记 0。设备作废会清空其队列，重置和作废都会断开其连接。
 
 ### 2.1 HTTP API
 

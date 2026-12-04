@@ -60,7 +60,7 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetConnMaxLifetime(0)
 	s := &Store{db: db}
-	if _, err = db.Exec(schema); err == nil {
+	if err = s.migrate(); err == nil {
 		_, err = db.Exec("INSERT OR IGNORE INTO meta VALUES('epoch',?)", uuid())
 	}
 	if err == nil {
@@ -107,6 +107,8 @@ func (s *Store) Icon(ctx context.Context, sha string) ([]byte, error) {
 	return data, err
 }
 
+var ErrUnknownDevice = errors.New("unknown device")
+var ErrNoDevices = errors.New("no devices")
 var ErrIcon = errors.New("unknown icon")
 var ErrFutureAck = errors.New("ack exceeds device sequence")
 
@@ -142,9 +144,34 @@ func drop(ctx context.Context, db querier, reason, query string, args ...any) ([
 	return drops, rows.Err()
 }
 
-func (s *Store) Enqueue(ctx context.Context, targets []string, m protocol.Message, icon, smallIcon string, ts, expires int64, limit int) (Receipt, error) {
+func (s *Store) Enqueue(ctx context.Context, deviceID string, tokenID int64, m protocol.Message, icon, smallIcon string, ts, expires int64, limit int) (Receipt, error) {
 	res := Receipt{ID: uuid(), Seqs: make(map[string]int64)}
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "SELECT id FROM device_credentials WHERE revoked_at IS NULL AND (?='' OR id=?) ORDER BY id", deviceID, deviceID)
+		if err != nil {
+			return err
+		}
+		var targets []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			targets = append(targets, id)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(targets) == 0 {
+			if deviceID != "" {
+				return ErrUnknownDevice
+			}
+			return ErrNoDevices
+		}
 		for _, ref := range []struct {
 			name string
 			sha  *string
@@ -177,7 +204,7 @@ func (s *Store) Enqueue(ctx context.Context, targets []string, m protocol.Messag
 				return err
 			}
 			res.Dropped = append(res.Dropped, expired...)
-			_, err = tx.ExecContext(ctx, "INSERT INTO history(device,seq,ts) VALUES(?,?,?)", device, seq, ts)
+			_, err = tx.ExecContext(ctx, "INSERT INTO history(device,seq,ts,pkg,token_id) VALUES(?,?,?,?,?)", device, seq, ts, m.To, tokenID)
 			if err != nil {
 				return err
 			}
@@ -192,7 +219,7 @@ func (s *Store) Enqueue(ctx context.Context, targets []string, m protocol.Messag
 				}
 				res.Dropped = append(res.Dropped, old...)
 			}
-			_, err = tx.ExecContext(ctx, "INSERT INTO queue VALUES(?,?,?,?,?,?,?)", device, seq, ts, expires, m.To, m.CollapseID, data)
+			_, err = tx.ExecContext(ctx, "INSERT INTO queue(device,seq,ts,expires,pkg,collapse_id,message,token_id) VALUES(?,?,?,?,?,?,?,?)", device, seq, ts, expires, m.To, m.CollapseID, data, tokenID)
 			if err != nil {
 				return err
 			}
@@ -256,8 +283,8 @@ func (s *Store) ack(ctx context.Context, device string, seq int64, result string
 			return ErrFutureAck
 		}
 		// Pending messages can outlive the history retention period.
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO history(device,seq,ts)
-			SELECT device,seq,ts FROM queue WHERE device=? AND seq<=?`, device, seq); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO history(device,seq,ts,pkg,token_id)
+			SELECT device,seq,ts,pkg,token_id FROM queue WHERE device=? AND seq<=?`, device, seq); err != nil {
 			return err
 		}
 		// Only the explicit endpoint of an ack can confirm an already dropped row.
@@ -285,7 +312,7 @@ func (s *Store) ack(ctx context.Context, device string, seq int64, result string
 	return confirmed, err
 }
 
-func (s *Store) Cleanup(ctx context.Context, now time.Time) ([]Drop, error) {
+func (s *Store) Cleanup(ctx context.Context, now time.Time, pwTag string) ([]Drop, error) {
 	cutoff := now.Add(-7 * 24 * time.Hour).UnixMilli()
 	var expired []Drop
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
@@ -295,6 +322,9 @@ func (s *Store) Cleanup(ctx context.Context, now time.Time) ([]Drop, error) {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM history WHERE coalesce(acked,ts) < ?", cutoff); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM admin_sessions WHERE expires_at<=? OR pw_tag<>?", now.UnixMilli(), pwTag); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM heartbeats WHERE ts < ?", cutoff)

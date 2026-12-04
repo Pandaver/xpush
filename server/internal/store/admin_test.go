@@ -1,0 +1,219 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"xpush/server/internal/config"
+	"xpush/server/internal/protocol"
+)
+
+func TestMigrateExistingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = old.Exec(schema + `INSERT INTO meta VALUES('epoch','old');
+ INSERT INTO history(device,seq,ts) VALUES('a',1,1);
+ INSERT INTO queue VALUES('a',1,1,999,'com.app','','{}');
+ ALTER TABLE history ADD COLUMN pkg TEXT;`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	s := openStore(t, path)
+	if s.Epoch != "old" {
+		t.Fatal("epoch lost")
+	}
+	var version, n int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Fatal(version, err)
+	}
+	if err := s.db.QueryRow("SELECT count(*) FROM history JOIN queue USING(device,seq) WHERE history.pkg IS NULL AND history.token_id IS NULL AND queue.token_id IS NULL").Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if _, err = s.db.Exec("PRAGMA user_version=3"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if db, err := Open(path); err == nil {
+		db.Close()
+		t.Fatal("opened future database version")
+	}
+}
+
+func TestImportCredentials(t *testing.T) {
+	s := openStore(t, ":memory:")
+	ctx := t.Context()
+	name := strings.Repeat("界", 41)
+	base := strings.Repeat("界", 40)
+	if _, err := s.CreateToken(ctx, TokenPatch{Name: &base}, NewSecret(), 0); err != nil {
+		t.Fatal(err)
+	}
+	secret := NewSecret()
+	cfg := config.Config{API: []config.Credential{{Name: name, Token: secret}}, Devices: []config.Device{{ID: "old id!", Token: NewSecret()}}}
+	var logs strings.Builder
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	for range 2 {
+		if err := s.Import(ctx, cfg, logger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts, err := s.Tokens(ctx, 0, time.Now())
+	if err != nil || len(ts) != 2 || ts[0].Name != strings.Repeat("界", 38)+"-2" || ts[0].Source != "config" {
+		t.Fatal(ts, err)
+	}
+	if err := s.RevokeToken(ctx, ts[0].ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokeDevice(ctx, "old id!", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Import(ctx, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := s.Credentials(ctx, 2)
+	if err != nil || len(creds.API) != 1 || len(creds.Devices) != 0 {
+		t.Fatal("revived credentials", err)
+	}
+	if err := s.ResetDevice(ctx, "old id!", NewSecret()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Import(ctx, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "config_device_ignored") || strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), cfg.Devices[0].Token) {
+		t.Fatal("incorrect import logs")
+	}
+}
+
+func TestHistoryBucketsAndAttribution(t *testing.T) {
+	s := openStore(t, ":memory:")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 4, 10, 15, 0, 0, time.UTC)
+	hour := now.Truncate(time.Hour).UnixMilli()
+	start := hour - 23*time.Hour.Milliseconds()
+	var sender = "issuer"
+	id, err := s.CreateToken(ctx, TokenPatch{Name: &sender}, NewSecret(), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateDevice(ctx, "a", "", NewSecret(), start); err != nil {
+		t.Fatal(err)
+	}
+	m := protocol.Message{To: "com.example"}
+	times := []int64{start - 1, start, hour, hour}
+	for i, ts := range times {
+		expires := now.Add(time.Hour).UnixMilli()
+		if i == 3 {
+			expires = now.UnixMilli()
+		}
+		tokenID := id
+		if i == 3 {
+			tokenID = 0
+		}
+		if _, err := s.Enqueue(ctx, "a", tokenID, m, "", "", ts, expires, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Recover the original sender and package from the queue after retention.
+	if _, err := s.db.Exec("DELETE FROM history WHERE seq=1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ack(ctx, "a", 1, "failure", hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ack(ctx, "a", 2, "", hour+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE history SET result=NULL WHERE seq=2"); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.Stats(ctx, now)
+	if err != nil || stats.Delivered != 1 || stats.Latency.Max == nil {
+		t.Fatal(stats, err)
+	}
+	hours, events, size, err := s.History(ctx, now)
+	if err != nil || size <= 0 || len(events) != 4 || hours[0] != (Hour{T: start, Sent: 1}) || hours[23] != (Hour{T: hour, Sent: 2, Delivered: 1, Failed: 1}) {
+		t.Fatal(hours, events, size, err)
+	}
+	for i, state := range []string{"dropped", "pending", "delivered", "failed"} {
+		r := events[i]
+		if r.State != state || r.Seq != int64(4-i) || r.Package == nil || *r.Package != m.To || (r.Latency == nil) != (i < 2) {
+			t.Fatal(r)
+		}
+		name := sender
+		if i == 0 {
+			name = "后台"
+		}
+		if r.Token == nil || *r.Token != name {
+			t.Fatal(r)
+		}
+	}
+	// An old send acknowledged today belongs only to today's ack statistics.
+	if _, err := s.db.Exec("UPDATE history SET ts=? WHERE seq=1", now.Add(-25*time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.Tokens(ctx, id, now)
+	if err != nil || list[0].Sent != 2 || list[0].Failed != 0 {
+		t.Fatal(list, err)
+	}
+}
+
+func TestSessionValidityAndCleanup(t *testing.T) {
+	s := openStore(t, ":memory:")
+	ctx := t.Context()
+	now := time.Now()
+	hash := config.Digest(NewSecret())
+	if err := s.StartSession(ctx, hash, "", "ip", "agent", "tag", now); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		offset time.Duration
+		tag    string
+		valid  bool
+	}{{time.Second, "tag", true}, {time.Minute, "tag", true}, {2 * time.Minute, "changed", false}, {SessionLifetime, "tag", false}} {
+		ok, err := s.Session(ctx, hash, tc.tag, now.Add(tc.offset))
+		if err != nil || ok != tc.valid {
+			t.Fatal(ok, err)
+		}
+		var seen int64
+		if err := s.db.QueryRow("SELECT last_seen_at FROM admin_sessions").Scan(&seen); err != nil || seen != now.Add(min(time.Minute, tc.offset/time.Minute*time.Minute)).UnixMilli() {
+			t.Fatal(seen, err)
+		}
+	}
+	if err := s.StartSession(ctx, "expired", "", "ip", "agent", "changed", now.Add(-SessionLifetime)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Cleanup(ctx, now, "changed"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow("SELECT count(*) FROM admin_sessions").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}
+
+func TestEnqueueChecksLiveCredentials(t *testing.T) {
+	s := openStore(t, ":memory:")
+	ctx := context.Background()
+	cfg := config.Config{Devices: []config.Device{{ID: "x", Token: NewSecret()}}}
+	if err := s.Import(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokeDevice(ctx, "x", 1); err != nil {
+		t.Fatal(err)
+	}
+	for target, want := range map[string]error{"": ErrNoDevices, "x": ErrUnknownDevice} {
+		if _, err := s.Enqueue(ctx, target, 0, protocol.Message{}, "", "", 2, 3, 4); !errors.Is(err, want) {
+			t.Fatal(err)
+		}
+	}
+}

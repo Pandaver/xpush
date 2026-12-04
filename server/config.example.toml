@@ -2,6 +2,10 @@ listen = ":8080"
 rate_limit_per_min = 120
 queue_limit = 1000
 
+# 可选。用 xpush-server hash-password 生成完整值后取消注释。
+# admin_password_hash = 'pbkdf2-sha256$600000$<salt>$<key>'
+
+# 以下两段仅用于首次导入。可删除两段，改由管理后台创建凭据。
 [[api_tokens]]
 name = "default"
 token = "<独立生成的 API token>"

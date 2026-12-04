@@ -1,8 +1,6 @@
 package config
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -20,11 +18,12 @@ type Device struct {
 }
 
 type Config struct {
-	Listen     string       `toml:"listen"`
-	RateLimit  int          `toml:"rate_limit_per_min"`
-	QueueLimit int          `toml:"queue_limit"`
-	API        []Credential `toml:"api_tokens"`
-	Devices    []Device     `toml:"devices"`
+	AdminPasswordHash string       `toml:"admin_password_hash"`
+	Listen            string       `toml:"listen"`
+	RateLimit         int          `toml:"rate_limit_per_min"`
+	QueueLimit        int          `toml:"queue_limit"`
+	API               []Credential `toml:"api_tokens"`
+	Devices           []Device     `toml:"devices"`
 }
 
 func Load(path string) (Config, error) {
@@ -34,8 +33,13 @@ func Load(path string) (Config, error) {
 		// TOML parser errors may contain the offending line, including secrets.
 		return Config{}, errors.New("cannot read or parse configuration")
 	}
-	if len(meta.Undecoded()) != 0 || c.Listen == "" || c.RateLimit < 1 || c.QueueLimit < 1 || len(c.API) == 0 || len(c.Devices) == 0 {
-		return Config{}, errors.New("invalid configuration fields, limits or empty credentials")
+	if len(meta.Undecoded()) != 0 || c.Listen == "" || c.RateLimit < 1 || c.QueueLimit < 1 {
+		return Config{}, errors.New("invalid configuration fields or limits")
+	}
+	if meta.IsDefined("admin_password_hash") {
+		if _, err := ParsePasswordHash(c.AdminPasswordHash); err != nil {
+			return Config{}, err
+		}
 	}
 	keys := make(map[string]bool)
 	valid := func(id, token string, ids map[string]bool) bool {
@@ -58,29 +62,4 @@ func Load(path string) (Config, error) {
 		}
 	}
 	return c, nil
-}
-
-type Auth struct {
-	ids    []string
-	hashes [][32]byte
-}
-
-func (a *Auth) Add(id, token string) {
-	a.ids = append(a.ids, id)
-	a.hashes = append(a.hashes, sha256.Sum256([]byte(token)))
-}
-
-func (a *Auth) Match(header string) string {
-	scheme, token, ok := strings.Cut(header, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-		return ""
-	}
-	got := sha256.Sum256([]byte(token))
-	id := ""
-	for i, want := range a.hashes {
-		if subtle.ConstantTimeCompare(got[:], want[:]) == 1 {
-			id = a.ids[i]
-		}
-	}
-	return id
 }

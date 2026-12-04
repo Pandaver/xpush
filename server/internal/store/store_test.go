@@ -25,7 +25,16 @@ func openStore(t *testing.T, path string) *Store {
 
 func put(t *testing.T, s *Store, devices []string, m protocol.Message, at, expires int64, limit int) Receipt {
 	t.Helper()
-	r, err := s.Enqueue(t.Context(), devices, m, "", "", at, expires, limit)
+	for _, id := range devices {
+		if err := s.CreateDevice(t.Context(), id, "", NewSecret(), at); err != nil && !errors.Is(err, ErrIDTaken) {
+			t.Fatal(err)
+		}
+	}
+	target := ""
+	if len(devices) == 1 {
+		target = devices[0]
+	}
+	r, err := s.Enqueue(t.Context(), target, 0, m, "", "", at, expires, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +128,7 @@ func TestCollapseLimitExpiryAndRetention(t *testing.T) {
 	if _, skipped, err := s.Next(ctx, "a", 3, at+150); !errors.Is(err, sql.ErrNoRows) || len(skipped) != 1 {
 		t.Fatal(err)
 	}
-	drops, err := s.Cleanup(ctx, time.UnixMilli(at+150))
+	drops, err := s.Cleanup(ctx, time.UnixMilli(at+150), "")
 	if err != nil || len(drops) != 1 {
 		t.Fatal(drops, err)
 	}
@@ -128,7 +137,7 @@ func TestCollapseLimitExpiryAndRetention(t *testing.T) {
 	if err := s.Heartbeat(ctx, "a", old, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Cleanup(ctx, now); err != nil {
+	if _, err := s.Cleanup(ctx, now, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{"SELECT count(*) FROM history WHERE ts<?", "SELECT count(*) FROM heartbeats WHERE ts<?"} {
@@ -151,7 +160,12 @@ func TestBroadcastRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := protocol.Message{Op: "post"}
-	if _, err := s.Enqueue(context.Background(), []string{"a", "b"}, m, "", "", 0, 1, 9); err == nil {
+	for _, id := range []string{"a", "b"} {
+		if err := s.CreateDevice(t.Context(), id, "", NewSecret(), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Enqueue(context.Background(), "", 0, m, "", "", 0, 1, 9); err == nil {
 		t.Fatal("expected rollback")
 	}
 	if r := put(t, s, []string{"a"}, m, 0, 1, 9); r.Seqs["a"] != 1 {
