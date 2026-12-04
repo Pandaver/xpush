@@ -20,13 +20,16 @@ public final class Notifier {
     private Notifier() {}
 
     public static void main(String[] args) throws Exception {
+        if (args.length != 2) throw new IllegalArgumentException("Expected package and user id");
+        String pkg = args[0];
+        int user = Integer.parseInt(args[1]);
         PrintStream protocol = new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8");
         System.setOut(System.err);
         Looper.prepareMainLooper();
         Class<?> at = Class.forName("android.app.ActivityThread");
         Object thread = Hidden.call(Hidden.method(at, "systemMain"), null);
         Context system = (Context) Hidden.call(Hidden.method(at, "getSystemContext"), thread);
-        Dispatcher dispatcher = new Dispatcher(system);
+        Dispatcher dispatcher = new Dispatcher(system, pkg, user);
         Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> read(protocol, main, dispatcher), "xpush-stdin").start();
         Looper.loop();

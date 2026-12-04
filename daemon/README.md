@@ -21,8 +21,8 @@ xpushd 在 Android 上以 root 运行，维持一条 TLS 1.3 WebSocket 连接，
 | 心跳 timerfd | 在线且没有待回的心跳，达到最后一次收发后的 T；试探用 T 加一个步长并受上限约束 | 默认 T 初值 240 s、下限 60 s，步长 120 s；上限蜂窝 1680 s、Wi-Fi 3600 s、其他 600 s。任一数据收发推迟截止 | 交接线程写 `xpushd_rx`；发出心跳至收到 P 或失败持 `xpushd` |
 | 重连 timerfd | 建连失败或连接关闭；401/403 取消自动尝试 | 5、15、60、300、900 s，之后每 900 s；非试探兜底失败立即尝试，两次尝试起点至少相距 5 s | 退避期间释放，触发后交接并在建连期间持锁 |
 | 消息重试 timerfd | notifier 临时失败，重新启动后再试一次仍然失败 | 之后每 60 s 一次，最多 5 次；最终 ACK 带 `gave_up`。有未决消息时阻止更高序号越过它 | 长等待释放，操作阶段持锁 |
-| notifier 重启 timerfd | 子进程退出、异常、协议超时或返回临时错误 | 1、5、30 s，之后每 30 s；完成一次有效请求后复位。健康空闲时持续阻塞 | 等待释放；timerfd 有交接锁，执行请求持工作锁 |
-| WS socket | TCP 接收、关闭、错误、进行中的非阻塞写变为可写，包括消息、P、图标和握手 | 由实际流量与内核就绪事件决定；默认关闭 TCP keepalive。一个会话至多有一个待回心跳 | 独立 epoll 监听可读边沿，交接锁自动过期 5 s；主线程处理收发持工作锁 |
+| notifier 重启退避 | 目标进程异常退出后又收到该目标的请求 | 退避依次为 1、5、30 s，之后封顶。收到请求时，只有剩余退避时间会注册 timerfd；有效响应后复位 | 等待期间释放工作锁，启动和执行请求时持锁 |
+| WS socket | TCP 接收、关闭、错误、进行中的非阻塞写变为可写，包括消息、P、图标和握手 | 由实际流量与内核就绪事件决定；默认关闭 TCP keepalive。一个会话至多有一个待回心跳 | 独立 epoll 监听可读边沿。主循环取得工作锁后立即释放交接锁，交接锁本身有 5 s 超时 |
 | 射频 uevent | 内核 kobject 事件通过 socket 过滤器；用户态核对子系统、active 状态及接口映射 | 原始事件由内核决定。一个连接同一秒最多处理一次合格搭车判断，只有空闲达到 `max(60 s, T/2)` 才发。离线连续失败达到 3 次后，射频事件不能提前重连 | 过滤和忽略事件时无锁；发心跳或实际重连时持锁 |
 | 网络地址、默认路由、策略规则 | route netlink 组播。已连接时按 socket 本地地址重新查接口，地址消失则断开；离线时网络变化可结束退避 | 路由系统事件驱动，连接尝试仍受 5 s 下限约束；按需查询地址、路由、邻居、规则，不轮询 | 接收组播无锁；接口识别持锁，整组查询上限 2 s |
 | DNS、TCP、TLS/WS、hello | 开始连接后的解析子进程管道、socket 就绪、子进程退出或阶段超时 | 每次连接按需解析域名，IP 字面量直接连接。DNS 5 s、TCP 5 s、TLS+WS 10 s，合计最多 20 s；hello/hello_ok 再限 10 s | 全程持锁 |
@@ -56,6 +56,10 @@ xpushd 在 Android 上以 root 运行，维持一条 TLS 1.3 WebSocket 连接，
 收到 hello_ok 后先持久化 epoch 切换，再消费补发。已确认的 seq 直接回 ACK；确定性错误在 ACK 的 `err` 中返回。ACK 发送成功后按“临时文件、文件 fsync、rename、父目录 fsync”推进本地序号。等待图标或 notifier 时继续读取同一 WS，包括 P 与后续补发。若补发填满 1024 个待处理位置，先确认已缓冲的前缀，再重连取余下消息。连接在通知执行中断开时，进程保留该 epoch/seq 的在途结果，补发可接续。
 
 ## 调试与验收
+
+控制命令和服务器消息共用最多四个 notifier。每次按包名查询 `/data/system/packages.list`，用 Android 用户号计算 UID；同包的双开用户单独占用一个进程。首次请求启动进程，池满时回收最久未用的进程。`status.notifiers` 列出存活进程的 `pkg`、`user`、`uid`、`pid` 和 `last_used_at`（Unix 秒）。
+
+启动时将 dex 原子安装到 `/data/local/tmp/xpush/notifier.dex`，内容和权限正确就复用。子进程的 CLASSPATH 通过已打开的目录描述符指向这份 dex。每个子进程另有两个只读内存文件，分别接收当前消息的大图标和小图标；持久图标缓存仍在 root 私有目录。
 
 - 默认配置为 `/data/adb/xpush/config.toml`。`xpushd run --config <path>` 只改变配置来源。数据、锁和日志仍在 `/data/adb/xpush/`。SIGTERM、SIGINT 正常退出码为 0；flock 冲突、配置或运行错误返回非 0。
 - root 执行 `xpushd status` 获取内存 JSON。未启动时输出 `{"running":false}`。`connected_since`、`last_msg_at` 等时间用 Unix 秒，尚无值返回 null。`nets[key]` 给出 `t`（秒）、`successes`、`evidence` 和 `locked_until`（Unix 秒，0 表示没有锁定）。`msgs_received` 包括补发帧，`msgs_failed` 按最终 ACK 的错误分类。

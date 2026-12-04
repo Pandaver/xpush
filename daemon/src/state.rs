@@ -148,6 +148,14 @@ impl Store {
     }
 }
 #[derive(Serialize)]
+pub struct NotifierStatus {
+    pub pkg: String,
+    pub user: u32,
+    pub uid: u32,
+    pub pid: u32,
+    pub last_used_at: u64,
+}
+#[derive(Serialize)]
 pub struct Status {
     pub running: bool,
     pub pid: u32,
@@ -171,6 +179,7 @@ pub struct Status {
     pub msgs_failed: BTreeMap<String, u64>,
     pub last_msg_at: Option<u64>,
     pub notifier_restarts: u64,
+    pub notifiers: Vec<NotifierStatus>,
     pub uevent_active: bool,
     pub alarm_clock: &'static str,
     pub last_error: Option<String>,
@@ -215,6 +224,7 @@ impl Status {
             msgs_failed: Default::default(),
             last_msg_at: None,
             notifier_restarts: 0,
+            notifiers: vec![],
             uevent_active: false,
             alarm_clock: alarm,
             last_error: None,

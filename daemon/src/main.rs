@@ -94,7 +94,7 @@ async fn run(
         locks.clone(),
         stats.clone(),
         log.clone(),
-    );
+    )?;
     let delivery = Rc::new(delivery::Delivery {
         icons: icons::Icons::open(dir.join("icons"))?,
         allow: config.allow_packages.clone(),
@@ -107,8 +107,8 @@ async fn run(
     let engine = conn::Engine {
         config,
         clock: alarm.clone(),
-        locks,
-        monitor,
+        locks: locks.clone(),
+        monitor: monitor.clone(),
         routes: Rc::new(netmon::Routes),
         events: rx,
         delivery: delivery.clone(),
@@ -122,6 +122,7 @@ async fn run(
             r=control::serve(listener,stats.clone(),delivery)=>r
         }
     };
+    let services = monitor.drive(&locks, services);
     tokio::pin!(services);
     loop {
         tokio::select! {

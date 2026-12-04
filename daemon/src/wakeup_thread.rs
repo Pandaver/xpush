@@ -1,9 +1,11 @@
 use crate::clock::{checked, owned};
 use std::{
-    fs, io,
+    fs,
+    future::Future,
+    io,
     os::fd::{AsRawFd, OwnedFd, RawFd},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
 };
 pub trait Monitor {
@@ -11,8 +13,33 @@ pub trait Monitor {
 }
 pub struct Handoff {
     epoll: Arc<OwnedFd>,
+    rx: Arc<RxLock>,
     stop: OwnedFd,
     thread: Option<thread::JoinHandle<()>>,
+}
+struct RxLock {
+    held: Mutex<bool>,
+    notify: tokio::sync::Notify,
+    lock_path: std::path::PathBuf,
+    unlock_path: std::path::PathBuf,
+}
+impl RxLock {
+    fn hold(&self) -> io::Result<()> {
+        let mut held = self.held.lock().unwrap();
+        fs::write(&self.lock_path, b"xpushd_rx 5000000000")?;
+        *held = true;
+        self.notify.notify_one();
+        Ok(())
+    }
+    fn release(&self) {
+        let mut held = self.held.lock().unwrap();
+        if *held {
+            if let Err(e) = fs::write(&self.unlock_path, b"xpushd_rx") {
+                eprintln!("xpushd_rx unlock: {e}");
+            }
+            *held = false;
+        }
+    }
 }
 fn add(ep: RawFd, fd: RawFd, flags: i32, tag: u64) -> io::Result<()> {
     let mut event = libc::epoll_event {
@@ -23,6 +50,18 @@ fn add(ep: RawFd, fd: RawFd, flags: i32, tag: u64) -> io::Result<()> {
 }
 impl Handoff {
     pub fn start(alarm: RawFd) -> io::Result<Rc<Self>> {
+        Self::with_lock(
+            alarm,
+            Arc::new(RxLock {
+                held: Mutex::new(false),
+                notify: Default::default(),
+                lock_path: "/sys/power/wake_lock".into(),
+                unlock_path: "/sys/power/wake_unlock".into(),
+            }),
+        )
+    }
+
+    fn with_lock(alarm: RawFd, rx: Arc<RxLock>) -> io::Result<Rc<Self>> {
         let epoll = Arc::new(owned(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?);
         let stop = owned(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) })?;
         add(epoll.as_raw_fd(), stop.as_raw_fd(), libc::EPOLLIN, 0)?;
@@ -33,6 +72,7 @@ impl Handoff {
             1,
         )?;
         let ep = epoll.clone();
+        let thread_lock = rx.clone();
         let thread = thread::Builder::new()
             .name("xpushd-rx".into())
             .spawn(move || {
@@ -49,7 +89,7 @@ impl Handoff {
                     if events[..n as usize].iter().any(|e| e.u64 == 0) {
                         break;
                     }
-                    if let Err(e) = fs::write("/sys/power/wake_lock", b"xpushd_rx 5000000000") {
+                    if let Err(e) = thread_lock.hold() {
                         if !warned {
                             eprintln!("xpushd_rx: {e}");
                             warned = true;
@@ -59,9 +99,40 @@ impl Handoff {
             })?;
         Ok(Rc::new(Self {
             epoll,
+            rx,
             stop,
             thread: Some(thread),
         }))
+    }
+
+    pub async fn drive<F: Future>(
+        &self,
+        locks: &Rc<crate::wakelock::Locks>,
+        services: F,
+    ) -> F::Output {
+        tokio::pin!(services);
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.rx.notify.notified() => {}
+                result = &mut services => return result,
+            }
+            // A monitor edge can arrive before or after Tokio observes the same fd.
+            // Take over first, then poll the services and their ready local tasks.
+            let guard = locks.guard();
+            let transferred = guard.held();
+            if transferred {
+                self.rx.release();
+            }
+            tokio::select! {
+                biased;
+                result = &mut services => return result,
+                _ = tokio::task::yield_now() => {}
+            }
+            if !transferred {
+                self.rx.release();
+            }
+        }
     }
 }
 impl Monitor for Handoff {
@@ -84,5 +155,68 @@ impl Drop for Handoff {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        self.rx.release();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        log::Log,
+        tests::Temp,
+        wakelock::{Locks, Power},
+    };
+    use std::{cell::Cell, io::Write, os::unix::net::UnixStream, task::Poll, time::Duration};
+
+    struct WorkLock {
+        held: Rc<Cell<bool>>,
+        rx: Arc<RxLock>,
+    }
+    impl Power for WorkLock {
+        fn hold(&self) -> io::Result<()> {
+            assert_eq!(fs::read(&self.rx.lock_path)?, b"xpushd_rx 5000000000");
+            assert!(!self.rx.unlock_path.exists());
+            self.held.set(true);
+            Ok(())
+        }
+        fn release(&self) -> io::Result<()> {
+            assert_eq!(fs::read(&self.rx.unlock_path)?, b"xpushd_rx");
+            self.held.set(false);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn epoll_edge_transfers_rx_lock_before_work_lock_is_dropped() {
+        let dir = Temp::new();
+        let rx = Arc::new(RxLock {
+            held: Mutex::new(false),
+            notify: Default::default(),
+            lock_path: dir.0.join("wake_lock"),
+            unlock_path: dir.0.join("wake_unlock"),
+        });
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        let monitor = Handoff::with_lock(reader.as_raw_fd(), rx.clone()).unwrap();
+        let held = Rc::new(Cell::new(false));
+        let locks = Locks::new(
+            WorkLock {
+                held: held.clone(),
+                rx: rx.clone(),
+            },
+            Log::new(&dir.0, "warn").unwrap(),
+        );
+        writer.write_all(b"edge").unwrap();
+        let work = std::future::poll_fn(|_| {
+            if !rx.unlock_path.exists() {
+                return Poll::Pending;
+            }
+            assert!(held.get());
+            Poll::Ready(())
+        });
+        tokio::time::timeout(Duration::from_secs(2), monitor.drive(&locks, work))
+            .await
+            .unwrap();
+        assert!(!held.get());
     }
 }

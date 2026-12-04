@@ -8,15 +8,14 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.DeadObjectException;
 import android.os.IBinder;
+import android.os.Process;
 import android.os.UserHandle;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 final class Dispatcher {
@@ -30,12 +29,10 @@ final class Dispatcher {
 
     private static final class Target {
         final Context context;
-        final int uid;
         final long version, update;
         final Set<String> channels = new HashSet<>();
-        Target(Context context, int uid, PackageInfo info) {
+        Target(Context context, PackageInfo info) {
             this.context = context;
-            this.uid = uid;
             version = info.getLongVersionCode();
             update = info.lastUpdateTime;
         }
@@ -43,37 +40,40 @@ final class Dispatcher {
 
     private static final Class<?> S = String.class, I = int.class;
     private final Context system;
-    private final Map<String, Target> targets = new HashMap<>();
+    private final String pkg;
+    private final int userId;
+    private Target cached;
     private final Presentation presentation = new Presentation();
-    private final AutoIcon autoIcon = new AutoIcon();
     private final Class<?> manager = Class.forName("android.app.INotificationManager");
     private Object service;
     private int deadRequests;
 
-    Dispatcher(Context system) throws Exception {
+    Dispatcher(Context system, String pkg, int userId) throws Exception {
         this.system = system;
+        this.pkg = pkg;
+        this.userId = userId;
     }
 
     boolean needsRestart() { return deadRequests >= 3; }
 
     void handle(Request r) throws Exception {
-        String key = r.user + ":" + r.pkg;
+        if (!pkg.equals(r.pkg) || userId != r.user)
+            throw new Failure("bad_request", "Wrong notifier target");
         for (int attempt = 0; ; attempt++) {
             try {
                 if (service == null) service = connect();
-                Target target = target(r, key);
+                Target target = target(r);
                 if (r.op.equals("cancel")) cancel(r);
                 else post(r, target);
                 deadRequests = 0;
                 return;
             } catch (Exception e) {
-                targets.remove(key);
+                cached = null;
                 if (!binderDied(e)) {
                     deadRequests = 0;
                     throw e;
                 }
                 service = null;
-                targets.clear();
                 if (attempt == 1) {
                     deadRequests++;
                     throw new Failure("temporary", "Notification service disconnected");
@@ -97,55 +97,55 @@ final class Dispatcher {
         return Hidden.call(Hidden.method(stub, "asInterface", IBinder.class), null, binder);
     }
 
-    private Target target(Request r, String key) throws Exception {
+    private Target target(Request r) throws Exception {
         PackageManager pm = system.getPackageManager();
         Method getInfo = Hidden.method(PackageManager.class, "getPackageInfoAsUser", S, I, I);
         PackageInfo info = (PackageInfo) Hidden.call(getInfo, pm, r.pkg, 0, r.user);
-        Target cached = targets.get(key);
-        if (cached != null && cached.version == info.getLongVersionCode() && cached.update == info.lastUpdateTime
-                && info.applicationInfo != null && cached.uid == info.applicationInfo.uid) return cached;
+        if (info.applicationInfo == null || info.applicationInfo.uid != Process.myUid())
+            throw new Failure("temporary", "Package uid changed");
+        if (cached != null && cached.version == info.getLongVersionCode() && cached.update == info.lastUpdateTime)
+            return cached;
         UserHandle user = (UserHandle) Hidden.call(Hidden.method(UserHandle.class, "of", I), null, r.user);
         Method create = Hidden.method(Context.class, "createPackageContextAsUser", S, I, UserHandle.class);
         Context context = (Context) Hidden.call(create, system, r.pkg, Context.CONTEXT_IGNORE_SECURITY, user);
-        int uid = (int) Hidden.call(Hidden.method(PackageManager.class, "getPackageUidAsUser", S, I, I),
-                pm, r.pkg, 0, r.user);
-        Target result = new Target(context, uid, info);
-        targets.put(key, result);
-        return result;
+        cached = new Target(context, info);
+        return cached;
     }
 
     private void cancel(Request r) throws Exception {
-        Method method = Hidden.variants(manager, "cancelNotificationWithTag",
-                new Class<?>[]{S, S, S, I, I}, new Class<?>[]{S, S, I, I});
-        if (method.getParameterCount() == 5) Hidden.call(method, service, r.pkg, "android", r.tag, r.id, r.user);
-        else Hidden.call(method, service, r.pkg, r.tag, r.id, r.user);
+        Hidden.call(Hidden.method(manager, "cancelNotificationWithTag", S, S, S, I, I),
+                service, r.pkg, r.pkg, r.tag, r.id, r.user);
+    }
+
+    private NotificationChannel channel(Request r, String id) throws Exception {
+        Method method = Hidden.variants(manager, "getNotificationChannel",
+                new Class<?>[]{S, I, S, S}, new Class<?>[]{S, S});
+        if (method.getParameterCount() == 2)
+            return (NotificationChannel) Hidden.call(method, service, r.pkg, id);
+        return (NotificationChannel) Hidden.call(method, service, r.pkg, r.user, r.pkg, id);
     }
 
     private void post(Request r, Target target) throws Exception {
-        boolean enabled = (boolean) Hidden.call(Hidden.method(manager, "areNotificationsEnabledForPackage", S, I),
-                service, r.pkg, target.uid);
+        boolean enabled = (boolean) Hidden.call(Hidden.method(manager, "areNotificationsEnabled", S),
+                service, r.pkg);
         if (!enabled) throw new Failure("notifications_disabled", "App notifications are disabled");
         String id = channelId(r.channel);
-        Method getChannel = Hidden.method(manager, "getNotificationChannelForPackage", S, I, S, S, boolean.class);
-        NotificationChannel current = (NotificationChannel) Hidden.call(getChannel, service, r.pkg, target.uid,
-                id, null, false);
-        if (!target.channels.contains(id)) {
+        NotificationChannel current = channel(r, id);
+        if (current == null || !target.channels.contains(id)) {
             Class<?> slice = Class.forName("android.content.pm.ParceledListSlice");
             // Re-register existing channels with their stored settings after a cache reset.
             NotificationChannel channel = current != null ? current : new NotificationChannel(id, r.channel, r.importance);
             Object list = slice.getConstructor(List.class).newInstance(Collections.singletonList(channel));
-            Hidden.call(Hidden.method(manager, "createNotificationChannelsForPackage", S, I, slice),
-                    service, r.pkg, target.uid, list);
+            Hidden.call(Hidden.method(manager, "createNotificationChannels", S, slice), service, r.pkg, list);
             target.channels.add(id);
-            current = (NotificationChannel) Hidden.call(getChannel, service, r.pkg, target.uid, id, null, false);
+            current = channel(r, id);
         }
         if (current == null) throw new Failure("temporary", "Channel disappeared");
         if (current.getImportance() == NotificationManager.IMPORTANCE_NONE)
             throw new Failure("channel_disabled", "Channel is disabled");
-        Notification n = presentation.build(target.context, r, id,
-                r.smallIcon.isEmpty() ? autoIcon.get(target.context, r.pkg, target.version, service) : null);
+        Notification n = presentation.build(target.context, r, id);
         Hidden.call(Hidden.method(manager, "enqueueNotificationWithTag", S, S, S, I, Notification.class, I),
-                service, r.pkg, "android", r.tag, r.id, n, r.user);
+                service, r.pkg, r.pkg, r.tag, r.id, n, r.user);
     }
 
     static String channelId(String name) throws Exception {

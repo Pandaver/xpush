@@ -1,6 +1,6 @@
 id=xpush
 name=XPush
-version=v0.1.1
-versionCode=2
+version=v0.2.0
+versionCode=3
 author=XPush
 description=低功耗自建推送与通知代发

@@ -25,6 +25,11 @@ pub struct Locks {
     log: Log,
 }
 pub struct Guard(Rc<Locks>);
+impl Guard {
+    pub fn held(&self) -> bool {
+        self.0.error.borrow().is_none()
+    }
+}
 impl Locks {
     pub fn new(power: impl Power + 'static, log: Log) -> Rc<Self> {
         Rc::new(Self {
