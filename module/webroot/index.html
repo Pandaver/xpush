@@ -465,6 +465,13 @@ function netName(key) {
   if (key === 'wifi') return 'Wi‑Fi';
   return key || '—';
 }
+// Same rule as Limits::max in daemon/src/heartbeat.rs; caps come from config.toml, defaults when unset.
+function hbCap(key) {
+  const c = cfgBase || {}, num = v => Number.isFinite(v) ? v : null;
+  if (key === 'mobile') return num(c.hb_max_mobile) ?? 1680;
+  if (key === 'wifi' || /^wifi:/.test(key)) return num(c.hb_max_wifi) ?? 3600;
+  return 600;
+}
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200); }
 function confirmBox(title, text, yes) {
   return new Promise(res => {
@@ -517,7 +524,7 @@ function renderStatus(s) {
     t.append(el('span', null, netName(key)));
     if (key === s.net_key && s.connected) t.append(el('span', 'tag g', '当前'));
     const locked = n.locked_until && n.locked_until > now();
-    const subt = locked ? `已锁定至 ${clock(n.locked_until)} · 不再尝试更长间隔` : (n.successes >= 3 ? '正在探测更长的间隔' : `学习中 · 连续成功 ${n.successes || 0} 次`);
+    const subt = locked ? `已锁定至 ${clock(n.locked_until)} · 不再尝试更长间隔` : n.t >= hbCap(key) ? '已达上限 · 不再尝试更长间隔' : n.successes >= 3 ? '正在探测更长的间隔' : `学习中 · 连续成功 ${n.successes || 0} 次`;
     m.append(t, el('div', 'row-s', subt));
     const e = el('div', 'row-e'); e.innerHTML = `<b>${interval(n.t)}</b>`;
     li.append(ic, m, e); nl.append(li);
@@ -879,6 +886,7 @@ renderEye();
 layout();
 initSend();
 schedule();
+loadConfig().then(() => { if (status) renderStatus(status); });
 </script>
 </body>
 </html>
