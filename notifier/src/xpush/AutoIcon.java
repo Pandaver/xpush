@@ -15,7 +15,8 @@ import java.util.Map;
 /**
  * Derives a monochrome status-bar icon for a target package from its launcher icon, because the
  * status bar only uses the small icon's alpha channel (a full launcher icon renders as a square).
- * Order: adaptive monochrome layer, adaptive foreground silhouette, background-colour segmentation.
+ * Order: MiPush/FCM conventional small icon of the app itself, then adaptive monochrome layer,
+ * adaptive foreground silhouette, background-colour segmentation.
  * Results are cached in memory and on disk per package version. Never draws text (no Typeface).
  */
 final class AutoIcon {
@@ -27,7 +28,11 @@ final class AutoIcon {
     Icon get(Context target, String pkg, long version) {
         String key = pkg + "@" + version;
         if (cache.containsKey(key)) return cache.get(key);
-        Icon icon = null;
+        Icon icon = conventional(target, pkg);
+        if (icon != null) {
+            cache.put(key, icon);
+            return icon;
+        }
         File file = new File(DIR, key + ".png");
         try {
             Bitmap mask = file.isFile() ? BitmapFactory.decodeFile(file.getPath()) : null;
@@ -41,6 +46,26 @@ final class AutoIcon {
         }
         cache.put(key, icon);
         return icon;
+    }
+
+    /**
+     * The app's own status-bar glyph, found the same way vendor push services find it: the MiPush SDK
+     * naming convention, then the FCM default icon declared in the manifest.
+     */
+    private static Icon conventional(Context ctx, String pkg) {
+        try {
+            android.content.res.Resources res = ctx.getResources();
+            int id = res.getIdentifier("mipush_small_notification", "drawable", pkg);
+            if (id == 0) {
+                android.content.pm.ApplicationInfo ai = ctx.getPackageManager().getApplicationInfo(pkg,
+                        android.content.pm.PackageManager.GET_META_DATA);
+                if (ai.metaData != null) id = ai.metaData.getInt("com.google.firebase.messaging.default_notification_icon", 0);
+            }
+            if (id != 0 && res.getDrawable(id, null) != null) return Icon.createWithResource(pkg, id);
+        } catch (Exception e) {
+            System.err.println("AutoIcon convention lookup failed for " + pkg + ": " + e);
+        }
+        return null;
     }
 
     private static Bitmap derive(Context ctx) {
