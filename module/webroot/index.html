@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>XPush</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <style>
 :root{
   --bg:#f2f4f1;--surface:#fff;--surface-2:#f6f8f5;--line:#e8ece7;
@@ -35,7 +36,8 @@ svg{flex:none}
 .top{flex:none;display:flex;align-items:center;justify-content:space-between;padding:16px 18px 12px;position:relative;z-index:2;transition:box-shadow .2s}
 .top.scrolled{box-shadow:0 1px 0 var(--line)}
 .brand{display:flex;align-items:center;gap:12px}
-.mark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;color:#fff;background:linear-gradient(140deg,#35c182,#137047);box-shadow:0 6px 16px rgba(28,138,89,.28)}
+.mark{width:42px;height:42px;border-radius:12px;display:block;flex:none;box-shadow:0 6px 16px rgba(18,122,80,.28)}
+.mark svg{display:block;width:100%;height:100%}
 .brand h1{margin:0;font-size:21px;line-height:1.15;font-weight:750;letter-spacing:.3px}
 .brand small{display:block;font-size:12px;color:var(--text-3);font-weight:500}
 .icon-btn{width:42px;height:42px;border-radius:50%;border:0;background:var(--surface);box-shadow:var(--shadow);display:grid;place-items:center;color:var(--text-2);transition:transform .12s}
@@ -363,6 +365,7 @@ const P = {
   sliders:'<path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/>',
   list:'<path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/><path d="M4.5 6h.01" stroke-width="2.8"/><path d="M4.5 12h.01" stroke-width="2.8"/><path d="M4.5 18h.01" stroke-width="2.8"/>'
 };
+const LOGO = '<svg viewBox="0 0 64 64"><defs><linearGradient id="xpBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3ad59a"/><stop offset="1" stop-color="#0b7a50"/></linearGradient><radialGradient id="xpHi" cx=".25" cy=".15" r=".8"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/></radialGradient></defs><rect width="64" height="64" rx="18" fill="url(#xpBg)"/><rect width="64" height="64" rx="18" fill="url(#xpHi)"/><g stroke="#fff" stroke-width="7.5" stroke-linecap="round"><path d="M19 21 43 45"/><path d="M19 45 35 29"/></g><circle cx="43.5" cy="20.5" r="5.6" fill="#ffc24b"/></svg>';
 const svg = (name, size = 20, sw = 2) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name]}</svg>`;
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function iconEl(name, size, cls) { const s = el('span', cls); s.innerHTML = svg(name, size); s.style.display = 'inline-grid'; return s; }
@@ -863,7 +866,7 @@ $('restartBtn').onclick = async () => {
 };
 
 /* ---------- boot ---------- */
-$('mark').innerHTML = svg('bell', 22, 2.2);
+$('mark').innerHTML = LOGO;
 $('restartBtn').innerHTML = svg('restart', 20);
 $('sendBtn').innerHTML = svg('send', 19) + '<span>发送测试通知</span>';
 $('copyCurl').innerHTML = svg('copy', 15) + '<span>复制</span>';
