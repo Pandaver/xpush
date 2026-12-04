@@ -37,13 +37,13 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
 网页设置的密码可在后台修改，修改后其他会话需重新登录。忘记密码时，执行 `docker compose exec xpush xpush-server reset-admin-password`，再重启服务。配置文件中的 `admin_password_hash` 优先级更高，使用它时请在配置文件中改密；要恢复网页设置，请在重置后、重启前删除该项。[开启管理后台](../server/README.md#开启管理后台)
 
 - 在 Token 页为调用方创建凭据，按需填写允许的包名和过期时间。设置包名限制后，仅允许发送和撤回指定包的推送。
-- 在设备页添加设备，用目标手机扫码或打开下载链接，保存 ZIP，然后在 KernelSU 管理器中选择从本地安装。包内已写入服务器地址、该设备的令牌，直连部署时还有服务器公钥指纹。没有可用模板时，可复制这次显示的 token，手动填写手机的 `/data/adb/xpush/config.toml`（直连部署还要填后台显示的 `server_pin`）。
+- 在设备页添加设备，用目标手机扫码或打开下载链接，保存 ZIP，然后在 root 管理器中选择从本地安装。包内已写入服务器地址、该设备的令牌，直连部署时还有服务器公钥指纹。没有可用模板时，可复制这次显示的 token，手动填写手机的 `/data/adb/xpush/config.toml`（直连部署还要填后台显示的 `server_pin`）。
 - 下载链接在 30 分钟后或服务重启时失效。重置设备会断开连接、作废旧链接并换发令牌，请在手机上更新配置。作废设备还会清除待送达队列。
 - 在图标页上传和删除 PNG，在概览查看最近消息的状态和送达统计，在测试推送页发送或撤回消息。
 
 ## 手机端
 
-- 状态、配置、测试通知、日志：KernelSU 管理器 → 模块 → XPush → WebUI。
+- 状态、配置、测试通知、日志：root 管理器 → 模块 → XPush → WebUI。Magisk 用 KsuWebUIStandalone、MMRL 或 WebUI X 打开。
 - 命令行，需要 root：`/data/adb/modules/xpush/bin/xpushd status`。
 - 文件：配置 `/data/adb/xpush/config.toml`，日志 `/data/adb/xpush/xpushd.log`、`service.log`。
 - 临时停用：`touch /data/adb/xpush/disable` 后在管理器里点“执行”或重启手机；删除该文件恢复。

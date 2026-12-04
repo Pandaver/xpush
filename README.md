@@ -100,10 +100,25 @@ xpushd 监听内核的射频活跃事件，即 netd 给蜂窝接口装的 idleti
 
 | | |
 |---|---|
-| 手机 | arm64，Android 14 及以上，已 root 并装有 [KernelSU](https://kernelsu.org/) 或 KernelSU-Next，暂不支持 Magisk |
+| 手机 | arm64，Android 12 及以上，已 root |
+| root 方案 | KernelSU 及其分支 KernelSU-Next、SukiSU-Ultra、MKSU；APatch、FolkPatch；Magisk 20.4 及以上，含 Magisk Alpha、Kitsune Mask |
 | 服务器 | Linux，Docker 与 Compose 插件，amd64 或 arm64；有公网 IP 或域名，手机能访问到所用端口 |
 
 > 模块需要 root 权限，并以目标应用的身份发通知。请只在自己的设备上使用。
+
+## 兼容性
+
+| | 已实测 | 按资料适配，等待反馈 |
+|---|---|---|
+| root 方案 | KernelSU-Next | KernelSU、SukiSU-Ultra、MKSU、APatch、FolkPatch、Magisk、Magisk Alpha、Kitsune Mask |
+| 系统 | 小米 HyperOS 3，Android 16；原生 Android 13、15 模拟器 | Pixel、LineageOS 等原生系统；ColorOS、OxygenOS、OneUI、OriginOS |
+| 蜂窝网卡 | 高通 | 联发科、Exynos、Tensor、展锐；IPv6 网络下的 464XLAT |
+
+- **Magisk** 不支持模块网页。状态和配置页面可以用 [KsuWebUIStandalone](https://github.com/5ec1cff/KsuWebUIStandalone)、[MMRL](https://github.com/MMRLApp/MMRL) 或 WebUI X 打开；Magisk 28 及以上也可以用管理器里模块的“执行”按钮查看状态。
+- **ColorOS、OneUI、OriginOS** 的后台冻结比较激进。XPush 的守护进程以 root 运行，不受影响；通知进程以目标应用的身份运行，在这些系统上还没有实测。
+- 原生 Android 13、15 模拟器上验证过：连接与公钥固定、推送送达、两种射频事件标签的识别、状态栏小图标。
+
+**帮忙反馈**：在手机的模块网页里打开 状态 → 运行信息 → 复制诊断信息，到 [设备兼容反馈](https://github.com/Pandaver/xpush/issues/new?template=device-report.yml) 提交。能正常工作的结果同样有用。
 
 ## 工作原理
 

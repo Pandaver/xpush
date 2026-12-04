@@ -1,6 +1,6 @@
 # XPush 设计文档
 
-> 目标：自建推送。手机上不装任何 App，只装一个 KernelSU 模块；服务器发来的消息以**目标应用的名义**显示为系统通知，点击按 scheme **直接**打开目标应用。
+> 目标：自建推送。手机上不装任何 App，只装一个 root 模块，支持 KernelSU、APatch、Magisk；服务器发来的消息以**目标应用的名义**显示为系统通知，点击按 scheme **直接**打开目标应用。
 > **第一优先级是耗电低**，其次是延迟低（服务器收到后数秒内弹出）。
 
 ## 0. 已验证的事实
@@ -28,11 +28,11 @@
   └─ SQLite
             │  一条 wss 长连接：手机主动心跳，服务器除应答和下发消息外从不发包
             ▼
-手机：KernelSU 模块 xpush（无 APK）
+手机：root 模块 xpush（无 APK）
   ├─ xpushd     Rust 原生守护进程（root）：连接、心跳、收消息、确认、控制接口
   ├─ notifier   Java dex，由 xpushd 用 app_process 拉起并常驻：以目标包名发通知
   ├─ service.sh 开机（等用户解锁后）启动 + 崩溃重启
-  └─ webroot/   KernelSU WebUI
+  └─ webroot/   模块网页 WebUI
 ```
 
 ## 2. 服务器
@@ -113,7 +113,7 @@ JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答�
 
 ## 3. 手机守护进程 xpushd
 
-- Rust，`aarch64-linux-android`（minSdk 34），NDK 交叉编译（`tools/android-build/`）。tokio `current_thread`；rustls（TLS 1.3，会话缓存用于快速重连）：配置了 `server_pin` 时只比对服务器公钥的 SHA-256（不校验 CA、主机名和有效期，握手签名照常校验），否则按 webpki-roots 的公共 CA 校验；tokio-tungstenite。DNS 走 bionic `getaddrinfo`（netd）。
+- Rust，`aarch64-linux-android`（minSdk 31，即 Android 12），NDK 交叉编译（`tools/android-build/`）。tokio `current_thread`；rustls（TLS 1.3，会话缓存用于快速重连）：配置了 `server_pin` 时只比对服务器公钥的 SHA-256（不校验 CA、主机名和有效期，握手签名照常校验），否则按 webpki-roots 的公共 CA 校验；tokio-tungstenite。DNS 走 bionic `getaddrinfo`（netd）。
 - 单实例：`flock(/data/adb/xpush/xpushd.lock)`。
 - socket 选项：`TCP_NODELAY`、`TCP_USER_TIMEOUT=20000`，不开 `SO_KEEPALIVE`。
 
@@ -128,9 +128,9 @@ JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答�
 
 ### 3.2 网络识别
 
-- 当前接口：连接建立后由 socket 本地地址经 `NETLINK_ROUTE`（RTM_GETADDR）找到接口名。类型：`rmnet*`/`ccmni*`→mobile，`wlan*`→wifi，其他→other（如 `tun*`）。
+- 当前接口：连接建立后由 socket 本地地址经 `NETLINK_ROUTE`（RTM_GETADDR）找到接口名。类型：`rmnet*`/`ccmni*`/`seth_lte*`/`sipa_eth*`→mobile；464XLAT 的 `v4-<底层接口>` 按底层接口判断类型，并用底层接口的索引匹配，`wlan*`→wifi，其他→other（如 `tun*`）。
 - 网络键：mobile → `mobile`；wifi → `wifi:<默认网关 MAC>`（网关从该接口的路由表取，Android 接口路由表 id = ifindex + 1000，MAC 从邻居表取；取不到就用 `wifi`）；other → 接口名。
-- idletimer 标签是 netId。netId→接口：读 ip rule（RTM_GETRULE），找 fwmark 低 16 位 = netId 的规则对应的路由表，表 id − 1000 = ifindex。映射失败时：连接在 mobile 上则接受所有标签的事件，在 wifi 上则忽略蜂窝标签。
+- idletimer 标签有两套：Android 15 起多网络活动跟踪打开后是 netId（≥100）；Android 12–14 及未打开该开关的设备是传输类型，0 为蜂窝、1 为 Wi-Fi。两套编号不重叠，先按 netId 查，查不到时按 0/1 对应连接类型。netId 的映射如下：netId→接口：读 ip rule（RTM_GETRULE），找 fwmark 低 16 位 = netId 的规则对应的路由表，表 id − 1000 = ifindex。映射失败时：连接在 mobile 上则接受所有标签的事件，在 wifi 上则忽略蜂窝标签。
 
 ### 3.3 心跳
 
