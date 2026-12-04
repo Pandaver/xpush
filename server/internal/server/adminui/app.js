@@ -5,7 +5,7 @@
 
 const $ = id => document.getElementById(id);
 const S = {
-  version: '', pwSource: '', setupTimer: 0, page: '', overview: null, tokens: null, devices: null, icons: null,
+  version: '', pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, tokens: null, devices: null, icons: null,
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
 };
 
@@ -66,6 +66,7 @@ const ICONS = {
   ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
 function icon(name, size = 18) {
@@ -274,6 +275,9 @@ function openDialog({ title, body, actions = [], wide = false }) {
   dlg.addEventListener('close', () => dlg.remove());
   document.body.append(dlg);
   dlg.showModal();
+  // Start with focus on the dialog itself; forms move it to their first field afterwards.
+  dlg.tabIndex = -1;
+  dlg.focus();
   return ctl;
 }
 function confirmDialog({ title, text, ok, danger = true, onOk }) {
@@ -303,7 +307,11 @@ const PAGES = {
 };
 async function loadOverview() { S.overview = await api('GET', 'overview'); }
 async function loadTokens() { S.tokens = (await api('GET', 'tokens')).tokens || []; }
-async function loadDevices() { S.devices = (await api('GET', 'devices')).devices || []; }
+async function loadDevices() {
+  const [list, mod] = await Promise.all([api('GET', 'devices'), api('GET', 'module').catch(e => (e.code === 'no_module' ? null : undefined))]);
+  S.devices = list.devices || [];
+  if (mod !== undefined) S.module = mod;
+}
 async function loadIcons() { S.icons = (await api('GET', 'icons')).icons || []; }
 async function loadSend() { await Promise.all([loadDevices(), loadIcons(), S.overview ? null : loadOverview().catch(() => {})]); }
 
@@ -677,6 +685,145 @@ function chart24(series) {
   return wrap;
 }
 
+/* ---------------- QR code (byte mode, ECC level M, versions 1-10) ---------------- */
+/* QR-BEGIN */
+function qrMatrix(text) {
+  const data = [...new TextEncoder().encode(text)];
+  const ECC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26];  // ECC codewords per block, level M
+  const BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];        // number of blocks, level M
+  const rawModules = v => { let r = (16 * v + 128) * v + 64; if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; } return r; };
+  const dataCodewords = v => Math.floor(rawModules(v) / 8) - ECC[v] * BLOCKS[v];
+  let ver = 1;
+  while (ver <= 10 && 4 + (ver < 10 ? 8 : 16) + data.length * 8 > dataCodewords(ver) * 8) ver++;
+  if (ver > 10) throw new Error('text too long for QR');
+  // Bit stream: mode, length, bytes, terminator, padding.
+  const bits = [];
+  const put = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  put(4, 4); put(data.length, ver < 10 ? 8 : 16); data.forEach(b => put(b, 8));
+  const cap = dataCodewords(ver) * 8;
+  put(0, Math.min(4, cap - bits.length));
+  put(0, (8 - bits.length % 8) % 8);
+  for (let pad = 0xEC; bits.length < cap; pad ^= 0xEC ^ 0x11) put(pad, 8);
+  const words = [];
+  for (let i = 0; i < bits.length; i += 8) words.push(bits.slice(i, i + 8).reduce((a, b) => (a << 1) | b, 0));
+  // Reed-Solomon over GF(256) with polynomial 0x11D.
+  const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; } return z & 0xFF; };
+  const degree = ECC[ver], divisor = new Array(degree).fill(0);
+  divisor[degree - 1] = 1;
+  for (let i = 0, root = 1; i < degree; i++, root = mul(root, 2)) {
+    for (let j = 0; j < degree; j++) { divisor[j] = mul(divisor[j], root); if (j + 1 < degree) divisor[j] ^= divisor[j + 1]; }
+  }
+  const remainder = d => { const r = new Array(degree).fill(0); for (const b of d) { const f = b ^ r.shift(); r.push(0); divisor.forEach((c, i) => { r[i] ^= mul(c, f); }); } return r; };
+  // Split into blocks, append ECC, interleave.
+  const numBlocks = BLOCKS[ver], raw = Math.floor(rawModules(ver) / 8);
+  const numShort = numBlocks - raw % numBlocks, shortLen = Math.floor(raw / numBlocks);
+  const blocks = [];
+  for (let i = 0, k = 0; i < numBlocks; i++) {
+    const len = shortLen - degree + (i < numShort ? 0 : 1);
+    const dat = words.slice(k, k + len); k += len;
+    const ecc = remainder(dat);
+    if (i < numShort) dat.push(0);
+    blocks.push(dat.concat(ecc));
+  }
+  const stream = [];
+  for (let i = 0; i < blocks[0].length; i++) blocks.forEach((b, j) => { if (i !== shortLen - degree || j >= numShort) stream.push(b[i]); });
+  // Function patterns.
+  const size = ver * 4 + 17;
+  const mods = Array.from({ length: size }, () => new Array(size).fill(false));
+  const fn = Array.from({ length: size }, () => new Array(size).fill(false));
+  const set = (x, y, dark) => { mods[y][x] = dark; fn[y][x] = true; };
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  const finder = (cx, cy) => {
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const x = cx + dx, y = cy + dy, d = Math.max(Math.abs(dx), Math.abs(dy));
+      if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4);
+    }
+  };
+  finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+  if (ver > 1) {
+    const n = Math.floor(ver / 7) + 2, step = Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2, pos = [6];
+    for (let p = size - 7; pos.length < n; p -= step) pos.splice(1, 0, p);
+    pos.forEach((a, i) => pos.forEach((b, j) => {
+      if ((i === 0 && j === 0) || (i === 0 && j === n - 1) || (i === n - 1 && j === 0)) return;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(a + dx, b + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }));
+  }
+  const bit = (v, i) => ((v >>> i) & 1) !== 0;
+  const formatBits = mask => {
+    const d = (0 << 3) | mask;  // level M = 0b00
+    let r = d;
+    for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+    const b = ((d << 10) | r) ^ 0x5412;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(b, i));
+    set(8, 7, bit(b, 6)); set(8, 8, bit(b, 7)); set(7, 8, bit(b, 8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, bit(b, i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(b, i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(b, i));
+    set(8, size - 8, true);
+  };
+  formatBits(0);
+  if (ver >= 7) {
+    let r = ver;
+    for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25);
+    const b = (ver << 12) | r;
+    for (let i = 0; i < 18; i++) { const a = size - 11 + i % 3, c = Math.floor(i / 3); set(a, c, bit(b, i)); set(c, a, bit(b, i)); }
+  }
+  // Data in zigzag order.
+  for (let right = size - 1, i = 0; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < size; vert++) for (let j = 0; j < 2; j++) {
+      const x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert;
+      if (!fn[y][x] && i < stream.length * 8) { mods[y][x] = bit(stream[i >>> 3], 7 - (i & 7)); i++; }
+    }
+  }
+  // Pick the mask with the lowest penalty.
+  const MASKS = [(x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, x => x % 3 === 0, (x, y) => (x + y) % 3 === 0,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => (x * y) % 2 + (x * y) % 3 === 0,
+    (x, y) => ((x * y) % 2 + (x * y) % 3) % 2 === 0, (x, y) => ((x + y) % 2 + (x * y) % 3) % 2 === 0];
+  const applyMask = m => { for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fn[y][x] && MASKS[m](x, y)) mods[y][x] = !mods[y][x]; };
+  const penalty = () => {
+    let p = 0, dark = 0;
+    const line = get => {
+      for (let i = 0; i < size; i++) {
+        let run = 1;
+        for (let j = 1; j <= size; j++) {
+          if (j < size && get(i, j) === get(i, j - 1)) run++;
+          else { if (run >= 5) p += run - 2; run = 1; }
+        }
+        for (let j = 0; j + 11 <= size; j++) {
+          const s = Array.from({ length: 11 }, (_, k) => (get(i, j + k) ? 1 : 0)).join('');
+          if (s === '10111010000' || s === '00001011101') p += 40;
+        }
+      }
+    };
+    line((r, c) => mods[r][c]); line((r, c) => mods[c][r]);
+    for (let y = 0; y < size - 1; y++) for (let x = 0; x < size - 1; x++) {
+      const c = mods[y][x];
+      if (c === mods[y][x + 1] && c === mods[y + 1][x] && c === mods[y + 1][x + 1]) p += 3;
+    }
+    mods.forEach(row => row.forEach(v => { if (v) dark++; }));
+    return p + Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+  };
+  let best = 0, bestScore = Infinity;
+  for (let m = 0; m < 8; m++) {
+    applyMask(m); formatBits(m);
+    const score = penalty();
+    if (score < bestScore) { best = m; bestScore = score; }
+    applyMask(m);
+  }
+  applyMask(best); formatBits(best);
+  return mods;
+}
+/* QR-END */
+function qrSVG(text, px = 176) {
+  const m = qrMatrix(text), n = m.length + 8;
+  let d = '';
+  m.forEach((row, y) => row.forEach((on, x) => { if (on) d += 'M' + (x + 4) + ' ' + (y + 4) + 'h1v1h-1z'; }));
+  const svg = sv('svg', { class: 'qr', viewBox: '0 0 ' + n + ' ' + n, width: px, height: px, role: 'img', 'aria-label': '下载链接二维码', 'shape-rendering': 'crispEdges' });
+  svg.append(sv('rect', { width: n, height: n, fill: '#fff' }), sv('path', { d, fill: '#000' }));
+  return svg;
+}
+
 /* ---------------- tokens ---------------- */
 const PKG_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 function renderTokens() {
@@ -806,6 +953,8 @@ function renderDevices() {
   if (active.some(d => d.source === 'config')) {
     out.push(banner('', '标着“配置文件”的设备是从 ', h('code', {}, 'config.toml'), ' 导入的。确认这里一切正常后，可以把 ', h('code', {}, '[[devices]]'), ' 从配置文件里删掉。'));
   }
+  if (S.module) out.push(h('p', { class: 'page-intro muted' }, `安装包模板 ${S.module.version} · ${fmtBytes(S.module.bytes)} · 更新于 ${fmtDate(S.module.updated_at)}`));
+  else if (S.module === null) out.push(banner('warn', '服务器上还没有模块模板（', h('code', {}, 'data/module.zip'), '），添加设备后只能手动填写配置。'));
   out.push(active.length ? h('div', { class: 'dev-grid' }, active.map(deviceCard))
     : h('section', { class: 'card' }, empty('devices', '还没有设备', '添加一台手机，它才能收到推送。', btn('添加设备', { icon: 'plus', kind: 'primary', onClick: addDevice }))));
   if (revoked.length) {
@@ -834,20 +983,44 @@ function deviceCard(d) {
     h('div', { class: 'dev-actions' },
       btn('改名', { kind: 'sm', icon: 'edit', onClick: () => renameDevice(d) }),
       d.revoked_at ? btn('重新启用', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) })
-        : [btn('重置令牌', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) }), btn('作废', { kind: 'sm danger', onClick: () => revokeDevice(d) })]));
+        : [S.module ? btn('生成安装包', { kind: 'sm', icon: 'download', onClick: () => resetDevice(d) }) : btn('重置令牌', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) }),
+          btn('作废', { kind: 'sm danger', onClick: () => revokeDevice(d) })]));
 }
 function phoneConfig(token) { return `server = "${wsURL()}"\ntoken = "${token}"`; }
-function showDeviceSecret(title, res) {
-  openDialog({
-    title, wide: true,
-    body: [banner('warn', strong('设备令牌只显示这一次。'), '关闭这个窗口后就看不到了。'),
-      field('手机配置', codeBox(phoneConfig(res.token), 'secret')),
+function manualSteps(token) {
+  return [field('手机配置', codeBox(phoneConfig(token), 'secret')),
+    h('ol', { class: 'steps' },
+      h('li', {}, '在手机上打开 KernelSU 管理器 → 模块 → XPush → WebUI → 配置。'),
+      h('li', {}, '填入上面的服务器地址和设备令牌，保存后点“立即重启”。'),
+      h('li', {}, '也可以直接写进 ', h('code', {}, '/data/adb/xpush/config.toml'), '，然后重启服务。'))];
+}
+function packagePanel(pkg) {
+  const url = new URL(pkg.url, location.origin).href;
+  const left = h('span', {});
+  const tick = () => {
+    const ms = pkg.expires_at - Date.now();
+    left.textContent = ms > 0 ? `${fmtClock(pkg.expires_at)} 前有效（还剩 ${Math.max(1, Math.ceil(ms / 60000))} 分钟），只能下载一次。` : '链接已过期，请重新生成。';
+    if (ms <= 0) clearInterval(timer);
+  };
+  const timer = setInterval(() => { if (!left.isConnected) clearInterval(timer); else tick(); }, 15000);
+  tick();
+  return h('div', { class: 'pkg' },
+    h('div', { class: 'pkg-qr' }, qrSVG(url)),
+    h('div', { class: 'stack pkg-main' },
       h('ol', { class: 'steps' },
-        h('li', {}, '在手机上打开 KernelSU 管理器 → 模块 → XPush → WebUI → 配置。'),
-        h('li', {}, '填入上面的服务器地址和设备令牌，保存后点“立即重启”。'),
-        h('li', {}, '也可以直接写进 ', h('code', {}, '/data/adb/xpush/config.toml'), '，然后重启服务。'))],
-    actions: [{ label: '我已保存', primary: true }],
-  });
+        h('li', {}, '用手机扫二维码下载安装包', pkg.version ? `（${pkg.version}）` : '', '；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
+        h('li', {}, '在 KernelSU 或 Magisk 管理器里选“从本地安装”，选中刚下载的 zip。'),
+        h('li', {}, '首次安装的手机重启后开始推送；已经装过 XPush 的手机装完立即改用新令牌。')),
+      h('div', { class: 'form-actions' },
+        h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
+        btn('复制链接', { icon: 'copy', onClick: () => copy(url, '已复制下载链接') })),
+      h('p', { class: 'field-hint' }, left, ' 安装包里含有设备令牌，装好后请删掉手机“下载”目录里的这个文件。')));
+}
+function showDeviceSecret(title, res) {
+  const body = res.package
+    ? [packagePanel(res.package), h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), '不用安装包，手动配置'), h('div', { class: 'stack' }, manualSteps(res.token)))]
+    : [banner('warn', strong('设备令牌只显示这一次。'), '关闭这个窗口后就看不到了。'), ...manualSteps(res.token)];
+  openDialog({ title, wide: true, body, actions: [{ label: '完成', primary: true }] });
 }
 function addDevice() {
   const id = h('input', { type: 'text', required: true, maxlength: 32, class: 'mono', placeholder: '例如 mi14', autocomplete: 'off', spellcheck: 'false' });
@@ -877,13 +1050,13 @@ function renameDevice(d) {
 function resetDevice(d) {
   const label = d.name || d.id;
   confirmDialog({
-    title: d.revoked_at ? '重新启用设备' : '重置设备令牌', ok: d.revoked_at ? '生成新令牌' : '重置', danger: !d.revoked_at,
-    text: d.revoked_at ? ['将为“', strong(label), '”生成新的设备令牌并恢复使用。']
-      : ['重置后“', strong(label), '”的旧令牌立即失效，手机会断开连接，直到填入新令牌。待送达的消息会保留。'],
+    title: d.revoked_at ? '重新启用设备' : S.module ? '生成安装包' : '重置设备令牌', ok: d.revoked_at ? '生成新令牌' : S.module ? '生成' : '重置', danger: !d.revoked_at,
+    text: d.revoked_at ? ['将为“', strong(label), '”生成新的设备令牌', S.module ? '和安装包' : '', '，并恢复使用。']
+      : ['会为“', strong(label), '”生成新的设备令牌', S.module ? '和安装包下载链接' : '', '。旧令牌立即失效，手机会断开连接，直到', S.module ? '装上新安装包或' : '', '填入新令牌。待送达的消息会保留。'],
     onOk: async () => {
       const res = await api('POST', `devices/${encodeURIComponent(d.id)}/reset`);
       reload(loadDevices);
-      setTimeout(() => showDeviceSecret(d.revoked_at ? '设备已重新启用' : '已生成新令牌', res), 0);
+      setTimeout(() => showDeviceSecret(d.revoked_at ? '设备已重新启用' : res.package ? '安装包已生成' : '已生成新令牌', res), 0);
     },
   });
 }
