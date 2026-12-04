@@ -11,6 +11,7 @@ mod protocol;
 mod state;
 #[cfg(test)]
 mod tests;
+mod tls;
 mod uevent;
 mod wakelock;
 mod wakeup_thread;
@@ -60,7 +61,7 @@ async fn run(
         .clone();
     {
         let mut s = stats.borrow_mut();
-        s.server = config.server.clone();
+        s.apply_config(&config);
         s.auth_failed = false;
         s.connected = false;
         s.net_type = None;

@@ -41,3 +41,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
       - uses: ./.github/actions/build-module
+
+  module-scripts:
+    runs-on: ubuntu-24.04
+    container: alpine:3.23
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - run: sh tools/test-preset.sh
