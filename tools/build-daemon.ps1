@@ -3,12 +3,13 @@ param([switch]$Test)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $image = 'xpush-android-build:r27d-rust1.90'
-$dist = (New-Item -ItemType Directory -Force (Join-Path $root 'dist')).FullName
+$dist = [IO.Directory]::CreateDirectory((Join-Path $root 'dist')).FullName
+$daemon = (Get-Item -LiteralPath (Join-Path $root 'daemon')).FullName
 & docker build --platform linux/amd64 --tag $image (Join-Path $PSScriptRoot 'android-build')
 if ($LASTEXITCODE -ne 0) { throw 'Android builder image build failed' }
 
 $mounts = @(
-    '--mount', "type=bind,src=$(Join-Path $root 'daemon'),dst=/src",
+    '--mount', "type=bind,src=$daemon,dst=/src,readonly",
     '--mount', "type=bind,src=$dist,dst=/dist",
     '--mount', 'type=volume,src=xpush-cargo-registry,dst=/usr/local/cargo/registry',
     '--mount', 'type=volume,src=xpush-daemon-target,dst=/target'

@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Check release versions and extract notes
+        id: release
+        shell: bash
+        run: |
+          python3 tools/release-metadata.py "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-notes.txt"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/xpush" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/build-module
+      - name: Publish module on GitHub Releases
+        uses: softprops/action-gh-release@v2.3.3
+        with:
+          name: ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/release-notes.txt
+          files: dist/xpush-${{ github.ref_name }}.zip
+          fail_on_unmatched_files: true
+      - name: Include the release module in the image
+        run: install -Dm644 "dist/xpush-$GITHUB_REF_NAME.zip" server/bundle/module.zip
+      - uses: docker/setup-qemu-action@v3.6.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3.11.1
+      - uses: docker/login-action@v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish server images
+        uses: docker/build-push-action@v6.18.0
+        with:
+          context: ./server
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.release.outputs.image }}:${{ steps.release.outputs.version }}
+            ${{ steps.release.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            org.opencontainers.image.licenses=MIT
+      - name: Check the bundled module template in the published image
+        shell: bash
+        run: |
+          image="${{ steps.release.outputs.image }}:${{ steps.release.outputs.version }}"
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --platform "$platform" --user 65532:65532 --entrypoint sh "$image" \
+              -c 'test -r /usr/local/share/xpush/module.zip && test -s /usr/local/share/xpush/module.zip'
+          done

@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    container: golang:1.27.4
+    defaults:
+      run:
+        working-directory: server
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - name: Check Go formatting
+        run: |
+          files=$(gofmt -l .)
+          if [[ -n "$files" ]]; then
+            printf '%s\n' "$files"
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test ./...
+
+  daemon:
+    runs-on: ubuntu-24.04
+    container: rust:1.90-bookworm
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - run: cargo test --locked
+        working-directory: daemon
+
+  module:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: ./.github/actions/build-module

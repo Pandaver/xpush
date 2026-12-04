@@ -1,0 +1,30 @@
+name: Build XPush module
+description: Build the Android daemon, notifier and KernelSU module on Ubuntu.
+runs:
+  using: composite
+  steps:
+    - name: Prepare Android SDK
+      shell: bash
+      run: |
+        ndk=28.2.13676358
+        sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        (yes || true) | "$sdkmanager" --licenses > /dev/null
+        "$sdkmanager" 'platforms;android-36' 'build-tools;36.1.0' "ndk;$ndk"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+    - name: Build daemon, notifier and module
+      shell: pwsh
+      run: |
+        ./tools/build-daemon.ps1
+        ./tools/build-notifier.ps1
+        ./tools/package-module.ps1
+    - name: Verify module artifacts
+      shell: bash
+      run: |
+        version=$(sed -n 's/^version=//p' module/module.prop)
+        test -s dist/xpushd
+        test -s dist/notifier.dex
+        test -s "dist/xpush-$version.zip"
+        unzip -tq "dist/xpush-$version.zip"
+        # package-module.ps1 falls back to a placeholder script when xpushd is missing.
+        unzip -p "dist/xpush-$version.zip" bin/xpushd > "$RUNNER_TEMP/xpushd"
+        file "$RUNNER_TEMP/xpushd" | grep -q 'ELF 64-bit.*aarch64'

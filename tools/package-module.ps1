@@ -13,12 +13,17 @@ $zip = Join-Path $dist ("xpush-" + $props.version + ".zip")
 $stage = [IO.Directory]::CreateDirectory((Join-Path $dist ("pack-" + [guid]::NewGuid()))).FullName
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 try {
-    $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { (Join-Path $env:LOCALAPPDATA 'Android\Sdk') }
+    $sdk = & (Join-Path $PSScriptRoot 'android-sdk.ps1')
     $ndk = if ($env:ANDROID_NDK_HOME) { $env:ANDROID_NDK_HOME } else {
         (Get-ChildItem -Directory -LiteralPath (Join-Path $sdk 'ndk') |
             Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).FullName
     }
-    $clang = Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe'
+    $prebuiltClang = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        'windows-x86_64/bin/clang.exe'
+    } else {
+        'linux-x86_64/bin/clang'
+    }
+    $clang = Join-Path $ndk "toolchains/llvm/prebuilt/$prebuiltClang"
     $waiter = Join-Path $stage 'service-wait'
     & $clang --target=aarch64-linux-android34 -Os -Wall -Wextra -Werror '-Wl,-s' '-Wl,-z,max-page-size=16384' (Join-Path $PSScriptRoot 'service-wait.c') -o $waiter
     if ($LASTEXITCODE) { throw "Building service-wait failed ($LASTEXITCODE)" }

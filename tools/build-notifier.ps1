@@ -2,9 +2,9 @@
 param()
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { (Join-Path $env:LOCALAPPDATA 'Android\Sdk') }
-$android = Join-Path $sdk 'platforms\android-36\android.jar'
-$d8 = Join-Path $sdk 'build-tools\36.1.0\lib\d8.jar'
+$sdk = & (Join-Path $PSScriptRoot 'android-sdk.ps1')
+$android = Join-Path $sdk 'platforms/android-36/android.jar'
+$d8 = Join-Path $sdk 'build-tools/36.1.0/lib/d8.jar'
 foreach ($file in $android, $d8) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing SDK file: $file" }
 }
