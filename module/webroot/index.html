@@ -564,13 +564,14 @@ function deviceText(d) {
 function rootText(r) {
   if (!r) return '—';
   const names = {kernelsu: 'KernelSU', apatch: 'APatch', magisk: 'Magisk', unknown: '未识别'};
-  return [names[r.kind] || r.kind || '—', r.version || ''].filter(Boolean).join(' ');
+  const kind = r.type || r.kind;
+  return [names[kind] || kind || '—', r.version || ''].filter(Boolean).join(' ');
 }
 function radioText(r) {
-  if (!r || !Number.isFinite(r.events)) return '—';
-  const labels = r.labels && typeof r.labels === 'object' ? Object.entries(r.labels).map(([k, v]) => `${k}:${v}`).join(' ') : '';
-  const last = Number.isFinite(r.last_ms) ? `，最近 ${Math.round(r.last_ms / 1000)} 秒前` : '';
-  return `${r.events} 次，匹配 ${r.matched ?? 0} 次${last}${labels ? '；标签 ' + labels : ''}`;
+  if (!r || !Number.isFinite(r.total)) return '—';
+  const labels = r.by_label && typeof r.by_label === 'object' ? Object.entries(r.by_label).map(([k, v]) => `${k}:${v}`).join(' ') : '';
+  const last = Number.isFinite(r.last_active_ago_ms) ? `，最近 ${Math.round(r.last_active_ago_ms / 1000)} 秒前` : '';
+  return `${r.total} 次，匹配 ${r.matched ?? 0} 次${last}${labels ? '；标签 ' + labels : ''}`;
 }
 async function diagnostics(s) {
   const copy = JSON.parse(JSON.stringify(s || {}));
