@@ -1,0 +1,11 @@
+.agent-runs/
+dist/
+target/
+**/target/
+notifier/out/
+server/data/
+*.log
+# secrets: only *.example.* files are committed
+config.toml
+!**/config.example.toml
+.env*
