@@ -1,0 +1,99 @@
+# XPush 服务端
+
+服务端把推送写入 SQLite，通过设备主动建立的 WebSocket 下发。HTTP 成功响应表示消息已经入库。要确认手机是否处理成功，请查看送达统计或对应 seq 的 ack 日志。
+
+## 配置和启动
+
+在 Linux 主机进入 `server/`。首次部署时创建数据目录，从模板复制配置。容器使用 UID/GID 65532，需要对绑定挂载的目录有写权限。
+
+```sh
+sudo install -d -o 65532 -g 65532 -m 0700 data
+sudo install -o 65532 -g 65532 -m 0600 config.example.toml data/config.toml
+openssl rand -hex 32
+openssl rand -hex 32
+sudoedit data/config.toml
+```
+
+把生成的两个值分别填入 `[[api_tokens]]` 和 `[[devices]]`。每个 token 使用独立的 32 字节随机数，编码为 64 位十六进制。可重复添加这两种表以支持多个调用方和设备。API 名称和设备 ID 各自唯一，token 在整份配置中唯一。
+
+| 配置项 | 默认值 | 用途 |
+|---|---|---|
+| `listen` | `:8080` | 容器内 HTTP 监听地址 |
+| `rate_limit_per_min` | `120` | 每个 API token 在任意连续 60 秒内允许的请求数，超额返回 429 |
+| `queue_limit` | `1000` | 每台设备未确认队列的上限，超出时丢弃最旧的 seq |
+
+主程序按 `-config`、环境变量 `XPUSH_CONFIG`、`/data/config.toml` 的顺序选择配置文件。数据库 `xpush.db` 位于配置文件所在目录。修改配置后重启服务。
+
+```sh
+docker compose up -d --build
+curl -fsS http://127.0.0.1:18900/healthz
+docker compose logs -f xpush
+```
+
+镜像可在 linux/arm64 和 linux/amd64 上构建。Compose 仅将 HTTP 发布到宿主机回环地址的 18900 端口。公网客户端使用 TLS 域名，反代的 WebSocket 空闲超时需要覆盖手机的最长心跳间隔。[Nginx 配置](../docs/nginx.md)
+
+## HTTP 调用
+
+下面的 Bash 示例在宿主机执行。`API_TOKEN` 使用 API 凭据。`/ws` 使用设备凭据，两者均通过 `Authorization: Bearer` 请求头传递。`GET /healthz` 免鉴权。
+
+```sh
+BASE=http://127.0.0.1:18900
+read -rsp 'API token> ' API_TOKEN; echo
+AUTH="Authorization: Bearer $API_TOKEN"
+
+curl -fsS -X PUT "$BASE/api/icons/build" -H "$AUTH" \
+  -H 'Content-Type: image/png' --data-binary @build.png
+
+curl -fsS "$BASE/api/send" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"device":"mi14","to":"com.example.app","title":"构建完成","body":"版本 42 已就绪","icon":"build","collapse_id":"build-status","ttl":3600}'
+
+curl -fsS "$BASE/api/send" -H "$AUTH" --data-urlencode 'to=com.example.app' \
+  --data-urlencode 'title=收到新的推送' --data-urlencode 'channel=推送'
+
+curl -fsS "$BASE/api/cancel" -H "$AUTH" -H 'Content-Type: application/json' \
+  -d '{"device":"mi14","to":"com.example.app","collapse_id":"build-status"}'
+
+curl -fsS "$BASE/api/devices" -H "$AUTH"
+curl -fsS "$BASE/api/stats" -H "$AUTH"
+```
+
+- `send` 必填 `to` 和 `title`。字符上限按 Unicode 码点计，标题 256、正文 4096、链接 2048、渠道名 40、合并 ID 64。默认渠道为“推送”，`importance` 可选 `high`（默认）、`default` 或 `low`。`user_id` 默认 0。`link` 由手机按目标应用和 URI 安全规则解析。
+- `ttl` 单位为秒，默认 604800。取 0 表示立即过期。省略 `device` 时，在一个事务中向全部已配置设备入队。响应包含请求 UUID 和各设备的 seq，例如 `{"id":"<uuid>","seqs":{"mi14":12}}`。
+- `cancel` 必填 `to` 和 `collapse_id`，可指定 `user_id` 和 `device`。撤回与通知共用队列和序号。合并键为设备、包名和非空 `collapse_id`，与 `user_id` 无关。
+- 图标名由 1 至 64 个 ASCII 字母、数字、点、下划线或连字符组成。上传完整 PNG，最大 64 KiB，宽高各不超过 512 像素。响应 `sha` 为图标原始字节的 SHA-256。`icon` 和 `small_icon` 填已上传的名称。入队时固定 SHA，替换同名图标后仍可按旧 SHA 取图。
+
+## 确认、统计和日志
+
+`hello_ok` 始终携带当前数据库的 epoch。重连时，服务端采纳同 epoch 或空 epoch 的累计 ack。客户端带来的非空 epoch 与数据库不同时，服务端忽略这次 ack，从当前队列的第一条开始补发。设备序号跨服务重启保留，丢弃、过期和合并都可能产生间隔。一个设备同时只有一条活跃连接。
+
+两小时读超时用于回收死连接，写超时为 10 秒。WebSocket 关闭压缩。服务端仅下发队列消息或响应设备请求，空闲时不发送探测帧，TCP 监听器也关闭 keepalive。
+
+| 接口或日志 | 读数 |
+|---|---|
+| `/api/devices` | `devices` 按配置顺序列出设备。`connected_since` 和 `last_heartbeat` 是 Unix 毫秒。`pending` 为尚未过期的未确认条数。`heartbeats_24h` 为近 24 小时心跳数，`avg_interval_ms` 为该窗口内心跳与同一连接上前一次心跳的平均间隔。无样本时返回 `null`。 |
+| `/api/stats` | 最近 24 小时内，`sent` 按每个目标设备的入库条数计，`delivered` 按成功 ack 条数计。`failures` 按手机上报原因分组。`latency_ms` 对成功 ack 计算从入库到确认的 p50、p95 和最大值，百分位采用最近秩，无样本时为 `null`。 |
+| JSON 日志 | stdout 输出连接 ID、断开原因和持续时长、入库、下发、确认及丢弃原因。`heartbeat.since_activity_ms` 是本次心跳距上一次收发的空闲时长，`interval_ms` 是同连接的心跳间隔。消息标题和正文不进入服务端日志。 |
+
+`ack.err` 仅归于该帧的 seq。累计确认和正文删除在同一事务完成，统计表只保留设备、序号、时间和结果。服务启动时及之后每小时清理过期队列和超过 7 天的统计。下发前也检查过期时间。
+
+## 模拟手机
+
+测试客户端会打印收到的消息、发累计 ack、按 `-ping` 的间隔发 `p`、自动请求消息引用的图标并校验 SHA。`-icon <sha>` 可单独测试取图，`-ping 0` 可观察空闲连接。客户端退出时保留在服务器中的未确认消息会在下次连接后重发。测试重连可以显式传入 `-epoch` 和 `-ack`。
+
+```sh
+read -rsp 'Device token> ' XPUSH_DEVICE_TOKEN; echo
+export XPUSH_DEVICE_TOKEN
+docker compose exec -e XPUSH_DEVICE_TOKEN xpush xpush-client \
+  -url ws://127.0.0.1:8080/ws -ping 60s
+```
+
+客户端也接受 `-token "$XPUSH_DEVICE_TOKEN"`。同一设备的新客户端连接会替换现有连接，联调时可配置单独的设备 ID 和 token。
+
+## 本地验证
+
+在工作树根目录的 PowerShell 执行以下命令。
+
+```powershell
+docker run --rm -e CGO_ENABLED=0 -v "${PWD}/server:/src" -w /src golang:1.27.4 go test ./...
+docker compose -f server/docker-compose.yml config --quiet
+```

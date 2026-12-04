@@ -1,0 +1,257 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"xpush/server/internal/protocol"
+	"xpush/server/internal/store"
+)
+
+type slot struct {
+	mu       sync.Mutex
+	nextID   atomic.Uint64
+	latestID uint64
+	active   *session
+}
+
+type session struct {
+	id            uint64
+	device        string
+	conn          *websocket.Conn
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	start         time.Time
+	wake          chan struct{}
+	activityMu    sync.Mutex
+	lastActivity  time.Time
+	lastHeartbeat time.Time // Owned by the reader.
+}
+
+var (
+	errReplaced = errors.New("replaced")
+	errWrite    = errors.New("write_failed")
+	errStorage  = errors.New("database_error")
+	errRead     = errors.New("read_failed")
+	errClosed   = errors.New("peer_closed")
+	errTimeout  = errors.New("read_timeout")
+)
+
+func (ss *session) touch() time.Duration {
+	ss.activityMu.Lock()
+	defer ss.activityMu.Unlock()
+	now := time.Now()
+	idle := now.Sub(ss.lastActivity)
+	ss.lastActivity = now
+	return idle
+}
+
+func (sl *slot) notify() {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.active != nil {
+		select {
+		case sl.active.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (sl *slot) since() *int64 {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.active == nil {
+		return nil
+	}
+	ms := sl.active.start.UnixMilli()
+	return &ms
+}
+
+func (s *Server) logConfirmations(device string, confirmed []store.Confirmation, err error) error {
+	if errors.Is(err, store.ErrFutureAck) {
+		return protocol.ErrFrame
+	}
+	if err != nil {
+		return errStorage
+	}
+	for _, ack := range confirmed {
+		s.log.Info("ack", "device", device, "seq", ack.Seq, "latency_ms", ack.LatencyMS, "err", ack.Result)
+	}
+	return nil
+}
+
+func (s *Server) activate(sl *slot, ss *session, hello protocol.Request) error {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if ss.id <= sl.latestID {
+		return errReplaced
+	}
+	confirmed, err := s.db.Resume(ss.ctx, ss.device, hello.Epoch, *hello.Ack, time.Now().UnixMilli())
+	if err := s.logConfirmations(ss.device, confirmed, err); err != nil {
+		return err
+	}
+	if sl.active != nil {
+		sl.active.cancel(errReplaced)
+	}
+	sl.active, sl.latestID = ss, ss.id
+	return nil
+}
+
+func (ss *session) write(frame any) error {
+	if err := protocol.Write(ss.ctx, ss.conn, frame); err != nil {
+		return errWrite
+	}
+	ss.touch()
+	return nil
+}
+
+func (ss *session) read(timeout time.Duration) (protocol.Request, error) {
+	var req protocol.Request
+	err := protocol.Read(ss.ctx, ss.conn, timeout, &req)
+	switch {
+	case err == nil:
+		return req, nil
+	case errors.Is(err, context.DeadlineExceeded):
+		return req, errTimeout
+	case errors.Is(err, protocol.ErrFrame):
+		return req, protocol.ErrFrame
+	case websocket.CloseStatus(err) != -1:
+		return req, errClosed
+	default:
+		return req, errRead
+	}
+}
+
+func (s *Server) websocket(w http.ResponseWriter, r *http.Request, id string) {
+	s.wsHandlers.Add(1)
+	defer s.wsHandlers.Done()
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(16 << 10)
+	ctx, cancel := context.WithCancelCause(r.Context())
+	sl := s.slots[id]
+	now := time.Now()
+	ss := &session{id: sl.nextID.Add(1), device: id, conn: conn, ctx: ctx, cancel: cancel, start: now, lastActivity: now, wake: make(chan struct{}, 1)}
+	s.log.Info("connected", "device", id, "connection_id", ss.id)
+	var writer sync.WaitGroup
+	defer func() {
+		cancel(err)
+		conn.CloseNow()
+		writer.Wait()
+		sl.mu.Lock()
+		if sl.active != nil && sl.active.id == ss.id {
+			sl.active = nil
+		}
+		sl.mu.Unlock()
+		s.log.Info("disconnected", "device", id, "connection_id", ss.id, "reason", context.Cause(ctx).Error(), "duration_ms", time.Since(now).Milliseconds())
+	}()
+	var hello protocol.Request
+	hello, err = ss.read(2 * time.Hour)
+	if err != nil {
+		return
+	}
+	if hello.Type != "hello" || hello.Version != 1 || hello.Ack == nil || *hello.Ack < 0 {
+		err = protocol.ErrFrame
+		return
+	}
+	ss.touch()
+	if err = s.activate(sl, ss, hello); err != nil {
+		return
+	}
+	if err = ss.write(protocol.Response{Type: "hello_ok", Epoch: s.db.Epoch}); err != nil {
+		return
+	}
+	writer.Go(func() { ss.cancel(s.deliver(ss)) })
+	for {
+		var req protocol.Request
+		req, err = ss.read(2 * time.Hour)
+		if err != nil {
+			return
+		}
+		idle := ss.touch()
+		if err = s.handle(sl, ss, req, idle); err != nil {
+			return
+		}
+	}
+}
+
+func (s *Server) deliver(ss *session) error {
+	var after int64
+	for {
+		if ss.ctx.Err() != nil {
+			return context.Cause(ss.ctx)
+		}
+		msg, dropped, err := s.db.Next(ss.ctx, ss.device, after, time.Now().UnixMilli())
+		s.logDrops(dropped)
+		if errors.Is(err, sql.ErrNoRows) {
+			select {
+			case <-ss.ctx.Done():
+				return context.Cause(ss.ctx)
+			case <-ss.wake:
+				continue
+			}
+		}
+		if err != nil {
+			return errStorage
+		}
+		if err = ss.write(msg); err != nil {
+			return err
+		}
+		after = msg.Seq
+		s.log.Info("dispatched", "device", ss.device, "connection_id", ss.id, "seq", after)
+	}
+}
+
+func (s *Server) handle(sl *slot, ss *session, req protocol.Request, idle time.Duration) error {
+	switch req.Type {
+	case "ack":
+		if req.Seq == nil || *req.Seq < 1 {
+			return protocol.ErrFrame
+		}
+		// Replacement and state-changing frames share the same per-device lock.
+		sl.mu.Lock()
+		defer sl.mu.Unlock()
+		if sl.active == nil || sl.active.id != ss.id {
+			return errReplaced
+		}
+		confirmed, err := s.db.Ack(ss.ctx, ss.device, *req.Seq, req.Error, time.Now().UnixMilli())
+		return s.logConfirmations(ss.device, confirmed, err)
+	case "p":
+		now := time.Now()
+		var interval *int64
+		if !ss.lastHeartbeat.IsZero() {
+			ms := now.Sub(ss.lastHeartbeat).Milliseconds()
+			interval = &ms
+		}
+		ss.lastHeartbeat = now
+		s.log.Info("heartbeat", "device", ss.device, "connection_id", ss.id, "since_activity_ms", idle.Milliseconds(), "interval_ms", interval)
+		if err := s.db.Heartbeat(ss.ctx, ss.device, now.UnixMilli(), interval); err != nil {
+			return errStorage
+		}
+		return ss.write(protocol.Response{Type: "P"})
+	case "icon":
+		if !shaPattern.MatchString(req.SHA) {
+			return protocol.ErrFrame
+		}
+		data, err := s.db.Icon(ss.ctx, strings.ToLower(req.SHA))
+		out := protocol.Response{Type: "icon", SHA: req.SHA, PNG: data}
+		if errors.Is(err, sql.ErrNoRows) {
+			out.Error = "not_found"
+		} else if err != nil {
+			return errStorage
+		}
+		return ss.write(out)
+	default:
+		return protocol.ErrFrame
+	}
+}

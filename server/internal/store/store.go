@@ -1,0 +1,304 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"xpush/server/internal/protocol"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, seq INTEGER NOT NULL, last_heartbeat INTEGER);
+CREATE TABLE IF NOT EXISTS queue(
+ device TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL, expires INTEGER NOT NULL,
+ pkg TEXT NOT NULL, collapse_id TEXT NOT NULL, message BLOB NOT NULL, PRIMARY KEY(device,seq));
+CREATE INDEX IF NOT EXISTS queue_collapse ON queue(device,pkg,collapse_id);
+CREATE INDEX IF NOT EXISTS queue_expiry ON queue(expires);
+CREATE TABLE IF NOT EXISTS history(device TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL,
+ acked INTEGER, result TEXT, PRIMARY KEY(device,seq));
+CREATE INDEX IF NOT EXISTS history_sent ON history(ts);
+CREATE INDEX IF NOT EXISTS history_acked ON history(acked);
+CREATE TABLE IF NOT EXISTS heartbeats(device TEXT NOT NULL, ts INTEGER NOT NULL, interval_ms INTEGER);
+CREATE INDEX IF NOT EXISTS heartbeats_device_time ON heartbeats(device,ts);
+CREATE TABLE IF NOT EXISTS icons(sha TEXT PRIMARY KEY, png BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS icon_names(name TEXT PRIMARY KEY, sha TEXT NOT NULL);
+`
+
+type Store struct {
+	db    *sql.DB
+	Epoch string
+}
+
+func uuid() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = b[6]&15 | 64
+	b[8] = b[8]&63 | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func Open(path string) (*Store, error) {
+	// Configure every physical connection, including replacements after I/O errors.
+	file := url.URL{Path: filepath.ToSlash(path)}
+	db, err := sql.Open("sqlite", "file:"+file.EscapedPath()+"?_pragma=busy_timeout(5000)&_pragma=secure_delete(ON)")
+	if err != nil {
+		return nil, err
+	}
+	// A single connection serializes writers.
+	db.SetMaxOpenConns(1)
+	db.SetConnMaxLifetime(0)
+	s := &Store{db: db}
+	if _, err = db.Exec(schema); err == nil {
+		_, err = db.Exec("INSERT OR IGNORE INTO meta VALUES('epoch',?)", uuid())
+	}
+	if err == nil {
+		err = db.QueryRow("SELECT value FROM meta WHERE key='epoch'").Scan(&s.Epoch)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error                   { return s.db.Close() }
+func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+
+func (s *Store) transaction(ctx context.Context, f func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = f(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PutIcon(ctx context.Context, name string, png []byte) (string, error) {
+	hash := sha256.Sum256(png)
+	sha := hex.EncodeToString(hash[:])
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO icons VALUES(?,?)", sha, png); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO icon_names VALUES(?,?)", name, sha)
+		return err
+	})
+	return sha, err
+}
+
+func (s *Store) Icon(ctx context.Context, sha string) ([]byte, error) {
+	var data []byte
+	err := s.db.QueryRowContext(ctx, "SELECT png FROM icons WHERE sha=?", sha).Scan(&data)
+	return data, err
+}
+
+var ErrIcon = errors.New("unknown icon")
+var ErrFutureAck = errors.New("ack exceeds device sequence")
+
+type Drop struct {
+	Device string
+	Seq    int64
+	Reason string
+}
+type Receipt struct {
+	ID      string           `json:"id"`
+	Seqs    map[string]int64 `json:"seqs"`
+	Dropped []Drop           `json:"-"`
+}
+
+type querier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func drop(ctx context.Context, db querier, reason, query string, args ...any) ([]Drop, error) {
+	rows, err := db.QueryContext(ctx, query+" RETURNING device,seq", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var drops []Drop
+	for rows.Next() {
+		d := Drop{Reason: reason}
+		if err := rows.Scan(&d.Device, &d.Seq); err != nil {
+			return nil, err
+		}
+		drops = append(drops, d)
+	}
+	return drops, rows.Err()
+}
+
+func (s *Store) Enqueue(ctx context.Context, targets []string, m protocol.Message, icon, smallIcon string, ts, expires int64, limit int) (Receipt, error) {
+	res := Receipt{ID: uuid(), Seqs: make(map[string]int64)}
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		for _, ref := range []struct {
+			name string
+			sha  *string
+		}{{icon, &m.IconSHA}, {smallIcon, &m.SmallIconSHA}} {
+			if ref.name == "" {
+				continue
+			}
+			err := tx.QueryRowContext(ctx, "SELECT sha FROM icon_names WHERE name=?", ref.name).Scan(ref.sha)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrIcon
+			}
+			if err != nil {
+				return err
+			}
+		}
+		data, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		for _, device := range targets {
+			var seq int64
+			err := tx.QueryRowContext(ctx, `INSERT INTO devices(id,seq) VALUES(?,1)
+				ON CONFLICT(id) DO UPDATE SET seq=seq+1 RETURNING seq`, device).Scan(&seq)
+			if err != nil {
+				return err
+			}
+			res.Seqs[device] = seq
+			expired, err := drop(ctx, tx, "expired", "DELETE FROM queue WHERE device=? AND expires<=?", device, ts)
+			if err != nil {
+				return err
+			}
+			res.Dropped = append(res.Dropped, expired...)
+			_, err = tx.ExecContext(ctx, "INSERT INTO history(device,seq,ts) VALUES(?,?,?)", device, seq, ts)
+			if err != nil {
+				return err
+			}
+			if expires <= ts {
+				res.Dropped = append(res.Dropped, Drop{Device: device, Seq: seq, Reason: "expired"})
+				continue
+			}
+			if m.CollapseID != "" {
+				old, err := drop(ctx, tx, "collapsed", "DELETE FROM queue WHERE device=? AND pkg=? AND collapse_id=?", device, m.To, m.CollapseID)
+				if err != nil {
+					return err
+				}
+				res.Dropped = append(res.Dropped, old...)
+			}
+			_, err = tx.ExecContext(ctx, "INSERT INTO queue VALUES(?,?,?,?,?,?,?)", device, seq, ts, expires, m.To, m.CollapseID, data)
+			if err != nil {
+				return err
+			}
+			old, err := drop(ctx, tx, "queue_limit", `DELETE FROM queue WHERE device=? AND seq IN
+				(SELECT seq FROM queue WHERE device=? ORDER BY seq DESC LIMIT -1 OFFSET ?)`, device, device, limit)
+			if err != nil {
+				return err
+			}
+			res.Dropped = append(res.Dropped, old...)
+		}
+		return nil
+	})
+	return res, err
+}
+
+func (s *Store) Next(ctx context.Context, device string, after, now int64) (protocol.Delivery, []Drop, error) {
+	var dropped []Drop
+	for {
+		d := protocol.Delivery{Type: "msg"}
+		var expires int64
+		err := s.db.QueryRowContext(ctx, "SELECT seq,ts,message,expires FROM queue WHERE device=? AND seq>? ORDER BY seq LIMIT 1", device, after).Scan(&d.Seq, &d.TS, &d.Message, &expires)
+		if err != nil || expires > now {
+			return d, dropped, err
+		}
+		// Retire skipped sequences before offering a higher one. A later
+		// cumulative ack must not count never-delivered expired messages.
+		expired, err := drop(ctx, s.db, "expired", "DELETE FROM queue WHERE device=? AND seq>? AND expires<=?", device, after, now)
+		if err != nil {
+			return protocol.Delivery{}, dropped, err
+		}
+		dropped = append(dropped, expired...)
+	}
+}
+
+type Confirmation struct {
+	Seq, LatencyMS int64
+	Result         string
+}
+
+func (s *Store) Ack(ctx context.Context, device string, seq int64, result string, now int64) ([]Confirmation, error) {
+	return s.ack(ctx, device, seq, result, now, false)
+}
+
+func (s *Store) Resume(ctx context.Context, device, epoch string, seq, now int64) ([]Confirmation, error) {
+	if epoch != "" && epoch != s.Epoch {
+		return nil, nil
+	}
+	// Hello covers existing rows only. Never advance the durable sequence
+	// counter from a client's watermark, even if it is ahead of the queue.
+	return s.ack(ctx, device, seq, "", now, true)
+}
+
+func (s *Store) ack(ctx context.Context, device string, seq int64, result string, now int64, resume bool) ([]Confirmation, error) {
+	var confirmed []Confirmation
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		var high int64
+		if err := tx.QueryRowContext(ctx, "SELECT coalesce((SELECT seq FROM devices WHERE id=?),0)", device).Scan(&high); err != nil {
+			return err
+		}
+		if (!resume && seq > high) || seq < 0 {
+			return ErrFutureAck
+		}
+		// Pending messages can outlive the history retention period.
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO history(device,seq,ts)
+			SELECT device,seq,ts FROM queue WHERE device=? AND seq<=?`, device, seq); err != nil {
+			return err
+		}
+		// Only the explicit endpoint of an ack can confirm an already dropped row.
+		rows, err := tx.QueryContext(ctx, `UPDATE history SET acked=?, result=CASE WHEN seq=? THEN ? ELSE '' END
+			WHERE device=? AND acked IS NULL AND seq IN
+			(SELECT seq FROM queue WHERE device=? AND seq<=? UNION ALL SELECT ?)
+			RETURNING seq, max(0,acked-ts),result`, now, seq, result, device, device, seq, seq)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c Confirmation
+			if err := rows.Scan(&c.Seq, &c.LatencyMS, &c.Result); err != nil {
+				return err
+			}
+			confirmed = append(confirmed, c)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM queue WHERE device=? AND seq<=?", device, seq)
+		return err
+	})
+	return confirmed, err
+}
+
+func (s *Store) Cleanup(ctx context.Context, now time.Time) ([]Drop, error) {
+	cutoff := now.Add(-7 * 24 * time.Hour).UnixMilli()
+	var expired []Drop
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		expired, err = drop(ctx, tx, "expired", "DELETE FROM queue WHERE expires<=?", now.UnixMilli())
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM history WHERE coalesce(acked,ts) < ?", cutoff); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM heartbeats WHERE ts < ?", cutoff)
+		return err
+	})
+	return expired, err
+}
