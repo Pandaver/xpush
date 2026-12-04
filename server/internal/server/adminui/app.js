@@ -1009,7 +1009,7 @@ function packagePanel(pkg) {
     h('div', { class: 'stack pkg-main' },
       h('ol', { class: 'steps' },
         h('li', {}, '用手机扫二维码下载安装包', pkg.version ? `（${pkg.version}）` : '', '；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
-        h('li', {}, '在 KernelSU 或 Magisk 管理器里选“从本地安装”，选中刚下载的 zip。'),
+        h('li', {}, '打开 KernelSU 管理器 → 模块 → 从本地安装，选中刚下载的 zip。'),
         h('li', {}, '首次安装的手机重启后开始推送；已经装过 XPush 的手机装完立即改用新令牌。')),
       h('div', { class: 'form-actions' },
         h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
