@@ -27,7 +27,7 @@ import (
 	"xpush/server/internal/store"
 )
 
-const Version = "0.3.1"
+const Version = "0.3.2"
 const SetupWindow = 30 * time.Minute
 
 type adminPassword struct {
@@ -54,6 +54,8 @@ type Server struct {
 	limitsMu   sync.Mutex
 	hits       map[int64][]time.Time
 	login      loginLimiter
+	template   moduleCache
+	links      packageLinks
 	slotsMu    sync.Mutex
 	slots      map[string]*slot
 	wsHandlers sync.WaitGroup
@@ -172,6 +174,10 @@ func fail(w http.ResponseWriter, status int, reason string) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	if path == "/pkg" || strings.HasPrefix(path, "/pkg/") {
+		s.downloadPackage(w, r)
+		return
+	}
 	if path == "/" {
 		if methodAllowed(w, r.Method, "GET, HEAD") {
 			http.Redirect(w, r, "/admin/", http.StatusFound)
@@ -514,6 +520,7 @@ func (s *Server) logDrops(drops []store.Drop) {
 func (s *Server) Cleanup(ctx context.Context) {
 	now := time.Now()
 	s.login.cleanup(now)
+	s.links.cleanup(now)
 	s.limitsMu.Lock()
 	for id, h := range s.hits {
 		if len(recentTimes(h, now.Add(-time.Minute))) == 0 {

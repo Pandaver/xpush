@@ -98,7 +98,7 @@ func matchAdmin(path string) adminRoute {
 		switch route.endpoint {
 		case "login", "logout", "send", "cancel", "setup", "password":
 			route.methods = "POST"
-		case "session", "overview", "icons":
+		case "session", "overview", "icons", "module":
 			route.methods = "GET"
 		case "devices", "tokens":
 			route.methods = "GET, POST"
@@ -206,6 +206,12 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		s.enqueue(w, r, rt.endpoint == "cancel", store.TokenAuth{})
 	case "overview":
 		s.overview(w, r)
+	case "module":
+		if module := s.moduleTemplate(); module != nil {
+			reply(w, 200, module.info)
+		} else {
+			fail(w, 404, "no_module")
+		}
 	case "tokens", "tokens/revoke":
 		s.adminTokens(w, r, rt)
 	case "devices", "devices/reset", "devices/revoke":

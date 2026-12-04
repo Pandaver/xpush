@@ -206,7 +206,7 @@ func (s *Server) adminDevices(w http.ResponseWriter, r *http.Request, rt adminRo
 			name = *value
 		}
 	}
-	out, err := s.changeDevice(r.Context(), rt, name, creating)
+	out, err := s.changeDevice(r, rt, name, creating)
 	if err != nil {
 		s.adminError(w, err)
 		return
@@ -218,7 +218,8 @@ func (s *Server) adminDevices(w http.ResponseWriter, r *http.Request, rt adminRo
 	reply(w, status, out)
 }
 
-func (s *Server) changeDevice(ctx context.Context, rt adminRoute, name string, creating bool) (mutation, error) {
+func (s *Server) changeDevice(r *http.Request, rt adminRoute, name string, creating bool) (any, error) {
+	ctx := r.Context()
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	id := rt.key
@@ -254,8 +255,12 @@ func (s *Server) changeDevice(ctx context.Context, rt adminRoute, name string, c
 	if err != nil {
 		return mutation{}, err
 	}
+	rotated := rt.endpoint == "devices/reset" || rt.endpoint == "devices/revoke"
+	if rotated {
+		s.links.invalidate(id)
+	}
 	err = s.reload()
-	if sl := s.slot(id, false); sl != nil && (rt.endpoint == "devices/reset" || rt.endpoint == "devices/revoke") {
+	if sl := s.slot(id, false); sl != nil && rotated {
 		sl.mu.Lock()
 		for ss := range sl.sessions {
 			ss.cancel(errRevoked)
@@ -271,5 +276,11 @@ func (s *Server) changeDevice(ctx context.Context, rt adminRoute, name string, c
 		return mutation{}, err
 	}
 	out.Item = list[0]
+	if out.Secret != "" {
+		return struct {
+			mutation
+			Package *packageOffer `json:"package"`
+		}{out, s.offerPackage(r, id, out.Secret)}, nil
+	}
 	return out, nil
 }

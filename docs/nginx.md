@@ -40,6 +40,15 @@
 
     location = / { proxy_pass http://127.0.0.1:18900; }
 
+    location ^~ /pkg/ {
+        access_log off;
+        proxy_pass http://127.0.0.1:18900;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_cache off;
+        proxy_buffering off;
+    }
+
     location = /admin {
         proxy_pass http://127.0.0.1:18900;
         proxy_set_header Host $host;
@@ -49,7 +58,7 @@
 
     location ^~ /admin/ {
         proxy_pass http://127.0.0.1:18900;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         client_max_body_size 128k;
     }

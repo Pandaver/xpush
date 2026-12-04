@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/hex"
 	"errors"
+	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -18,6 +19,7 @@ type Device struct {
 }
 
 type Config struct {
+	ModulePath        string       `toml:"-"`
 	AdminPasswordHash string       `toml:"admin_password_hash"`
 	Listen            string       `toml:"listen"`
 	RateLimit         int          `toml:"rate_limit_per_min"`
@@ -61,5 +63,6 @@ func Load(path string) (Config, error) {
 			return Config{}, errors.New("invalid or duplicate device credential")
 		}
 	}
+	c.ModulePath = filepath.Join(filepath.Dir(path), "module.zip")
 	return c, nil
 }

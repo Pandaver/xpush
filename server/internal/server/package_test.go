@@ -1,0 +1,387 @@
+package server
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"xpush/server/internal/config"
+)
+
+const properties = "id=xpush\r\nversion=v0.2.3\r\nversionCode=6\r\n"
+
+func moduleZIP(t *testing.T, prop string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, entry := range []struct{ name, data string }{
+		{"module.prop", prop}, {"bin/xpushd", "\x00\xffbinary"}, {"preset.toml", "obsolete"},
+	} {
+		header := &zip.FileHeader{Name: entry.name, Method: zip.Deflate}
+		header.SetMode(0755)
+		dst, err := w.CreateHeader(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(dst, entry.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func writeModule(t *testing.T, path string, data []byte, at time.Time) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func packageAdmin(t *testing.T) *adminClient {
+	t.Helper()
+	a := newAdmin(t)
+	path := filepath.Join(t.TempDir(), "custom.toml")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil || cfg.ModulePath != filepath.Join(filepath.Dir(path), "module.zip") {
+		t.Fatal("module must be next to the selected config", err)
+	}
+	a.app.cfg.ModulePath = cfg.ModulePath
+	return a
+}
+
+func issueForTest(t *testing.T, a *adminClient, path, body, origin string) (string, *packageOffer) {
+	t.Helper()
+	status := 200
+	if path == "/admin/api/devices" {
+		status = 201
+	}
+	before := time.Now()
+	w := a.call(t, "POST", path, body, status, func(r *http.Request) {
+		r.Host = "push.example:8443"
+		if origin != "" {
+			r.Header.Set("Origin", origin+"://"+r.Host)
+		}
+	})
+	result := decode[struct {
+		Item    json.RawMessage
+		Token   string
+		Package json.RawMessage
+	}](t, w.Body.Bytes())
+	if len(result.Item) == 0 || len(result.Token) != 64 || len(result.Package) == 0 {
+		t.Fatal("incomplete device response")
+	}
+	p := decode[*packageOffer](t, result.Package)
+	if p != nil {
+		key, ok := strings.CutPrefix(p.URL, "/pkg/")
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(key)
+		if !ok || err != nil || len(raw) != 32 || p.Version == "" || p.ExpiresAt < before.Add(30*time.Minute).UnixMilli() ||
+			p.ExpiresAt > time.Now().Add(30*time.Minute).UnixMilli() {
+			t.Fatal("invalid package offer")
+		}
+	}
+	return result.Token, p
+}
+
+func download(t *testing.T, app *Server, method, url string, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, url, nil)
+	r.Header.Set("X-Real-IP", "::ffff:192.0.2.10")
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, r)
+	if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" ||
+		w.Header().Get("X-Content-Type-Options") != "nosniff" || (method == "HEAD" && w.Body.Len() != 0) {
+		t.Fatalf("invalid %s download response, got %d, want %d", method, w.Code, status)
+	}
+	if status == 404 || status == 503 {
+		message := invalidLink
+		if status == 503 {
+			message = "服务器上没有可用的模块模板。"
+		}
+		if w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || (method == "GET" && w.Body.String() != message) {
+			t.Fatal("incorrect download error")
+		}
+	}
+	return w
+}
+
+func TestModuleAvailability(t *testing.T) {
+	a := packageAdmin(t)
+	path := a.app.cfg.ModulePath
+	a.call(t, "GET", "/admin/api/module", "", 401)
+	a.signIn(t)
+	at := time.Now().Truncate(time.Second)
+	for i, data := range [][]byte{nil, []byte("corrupt zip"), moduleZIP(t, "id=other\nversion=v1\nversionCode=1"),
+		moduleZIP(t, "id=xpush\nversion=missing-code"), {}} {
+		if data != nil {
+			writeModule(t, path, data, at.Add(time.Duration(i)*time.Second))
+			if len(data) == 0 {
+				if err := os.Truncate(path, maxModuleBytes+1); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		errorCode(t, a.call(t, "GET", "/admin/api/module", "", 404).Body.Bytes(), "no_module")
+		_, pkg := issueForTest(t, a, "/admin/api/devices", fmt.Sprintf(`{"id":"phone%d"}`, i), "")
+		if pkg != nil || strings.Count(a.logs.String(), `"msg":"module_template_invalid"`) != i {
+			t.Fatal("invalid revision should be cached and logged once; missing file should be silent")
+		}
+	}
+	for i, version := range []string{"v0.2.3", "v0.2.4"} {
+		data := moduleZIP(t, strings.Replace(properties, "v0.2.3", version, 1))
+		updated := at.Add(time.Duration(10+i) * time.Second)
+		writeModule(t, path, data, updated)
+		info := decode[moduleInfo](t, a.call(t, "GET", "/admin/api/module", "", 200).Body.Bytes())
+		if info != (moduleInfo{Version: version, VersionCode: 6, Bytes: int64(len(data)), UpdatedAt: updated.UnixMilli()}) {
+			t.Fatal("incorrect template metadata", info)
+		}
+		_, p := issueForTest(t, a, "/admin/api/devices/one/reset", "", "")
+		if p == nil || p.Version != version {
+			t.Fatal("stale offer after template replacement")
+		}
+	}
+}
+
+func archiveFiles(t *testing.T, data []byte) []*zip.File {
+	t.Helper()
+	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.File
+}
+
+func rawEntry(t *testing.T, f *zip.File) []byte {
+	t.Helper()
+	r, err := f.OpenRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func checkPackage(t *testing.T, w *httptest.ResponseRecorder, template []byte, filename, addr, secret string) {
+	t.Helper()
+	if w.Header().Get("Content-Disposition") != `attachment; filename="xpush-`+filename+`.zip"` ||
+		w.Header().Get("Content-Type") != "application/zip" || w.Header().Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
+		t.Fatal("incorrect attachment headers")
+	}
+	src, dst := archiveFiles(t, template), archiveFiles(t, w.Body.Bytes())
+	if len(dst) != len(src) {
+		t.Fatal("unexpected ZIP entry count", len(dst))
+	}
+	for i, f := range dst {
+		if f.Name != src[i].Name {
+			t.Fatal("missing ZIP entry")
+		}
+		if f.Name != "preset.toml" {
+			if !bytes.Equal(rawEntry(t, f), rawEntry(t, src[i])) || f.Mode() != src[i].Mode() || f.Method != src[i].Method {
+				t.Fatal("template entry modified", f.Name)
+			}
+			continue
+		}
+		if f.Method != zip.Deflate || f.Mode().Perm() != 0600 || time.Since(f.Modified).Abs() > 5*time.Second {
+			t.Fatal("incorrect preset metadata")
+		}
+		r, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(r)
+		r.Close()
+		if err != nil || string(data) != fmt.Sprintf("server = %q\ntoken = %q\n", addr, secret) {
+			t.Fatal("incorrect preset contents")
+		}
+	}
+}
+
+func TestPackageDeviceLifecycle(t *testing.T) {
+	a := packageAdmin(t)
+	a.signIn(t)
+	data := moduleZIP(t, properties)
+	writeModule(t, a.app.cfg.ModulePath, data, time.Now())
+	var secrets []string
+	var previous *packageOffer
+	for i, origin := range []string{"http", "https", ""} {
+		path, body := "/admin/api/devices/phone/reset", ""
+		if i == 0 {
+			path, body = "/admin/api/devices", `{"id":"phone"}`
+		}
+		token, p := issueForTest(t, a, path, body, origin)
+		if p == nil {
+			t.Fatal("missing package offer")
+		}
+		if previous != nil {
+			download(t, a.app, "GET", previous.URL, 404)
+		}
+		addr := "wss://push.example:8443/ws"
+		if origin == "http" {
+			addr = "ws://push.example:8443/ws"
+		}
+		checkPackage(t, download(t, a.app, "GET", p.URL, 200), data, "phone", addr, token)
+		secrets = append(secrets, token, strings.TrimPrefix(p.URL, "/pkg/"))
+		previous = p
+	}
+	for _, path := range []string{"/pkg", "/pkg/", "/pkg/" + strings.Repeat("A", 43), previous.URL + "/", previous.URL + "=",
+		previous.URL[:len(previous.URL)-1], "/pkg/%41" + previous.URL[6:], "/pkg/" + strings.Repeat("+", 43)} {
+		download(t, a.app, "GET", path, 404)
+	}
+	restarted, err := New(a.app.db, a.app.cfg, a.app.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	download(t, restarted, "GET", previous.URL, 404)
+	a.call(t, "POST", "/admin/api/devices/phone/revoke", "", 200)
+	download(t, a.app, "GET", previous.URL, 404)
+	logs := a.logs.String()
+	if strings.Count(logs, `"msg":"package_link_created"`) != 3 || strings.Count(logs, `"msg":"package_downloaded","device":"phone","ip":"192.0.2.10"`) != 3 {
+		t.Fatal("missing package audit events")
+	}
+	for _, value := range secrets {
+		if strings.Contains(logs, value) {
+			t.Fatal("secret in audit log")
+		}
+	}
+}
+
+type brokenTransfer struct{ *httptest.ResponseRecorder }
+
+func (brokenTransfer) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestPackageRetriesAndExpiry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "module.zip")
+	data := moduleZIP(t, properties)
+	writeModule(t, path, data, time.Now())
+	synctest.Test(t, func(t *testing.T) {
+		s := &Server{cfg: config.Config{ModulePath: path}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		issue := func() string {
+			return s.links.issue("old./设备", "wss://example/ws", token(), "v0.2.3", time.Now()).URL
+		}
+		p := issue()
+		download(t, s, "POST", p, 405)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			download(t, s, "GET", p, 503)
+		}
+		writeModule(t, path, []byte("broken"), time.Now())
+		download(t, s, "HEAD", p, 503)
+		writeModule(t, path, data, time.Now())
+		for range 4 {
+			s.ServeHTTP(brokenTransfer{httptest.NewRecorder()}, httptest.NewRequest("GET", p, nil))
+			download(t, s, "HEAD", p, 200)
+		}
+		time.Sleep(3 * time.Minute)
+		head := download(t, s, "HEAD", p, 200)
+		for range 3 {
+			w := download(t, s, "GET", p, 200)
+			if w.Header().Get("Content-Disposition") != `attachment; filename="xpush-old----.zip"` ||
+				head.Header().Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
+				t.Fatal("unsafe filename or incorrect HEAD length")
+			}
+		}
+		download(t, s, "GET", p, 404)
+		download(t, s, "HEAD", p, 404)
+
+		p = issue()
+		download(t, s, "GET", p, 200)
+		time.Sleep(2*time.Minute - time.Millisecond)
+		download(t, s, "GET", p, 200)
+		time.Sleep(time.Millisecond)
+		download(t, s, "GET", p, 404)
+
+		unused, late := issue(), issue()
+		time.Sleep(30*time.Minute - time.Millisecond)
+		download(t, s, "GET", late, 200)
+		download(t, s, "HEAD", unused, 200)
+		time.Sleep(time.Millisecond)
+		download(t, s, "GET", unused, 404)
+		download(t, s, "GET", late, 404)
+	})
+}
+
+func TestConcurrentPackageDownloads(t *testing.T) {
+	a := packageAdmin(t)
+	a.signIn(t)
+	writeModule(t, a.app.cfg.ModulePath, moduleZIP(t, properties), time.Now())
+	_, p := issueForTest(t, a, "/admin/api/devices/one/reset", "", "")
+	if p == nil {
+		t.Fatal("missing offer")
+	}
+	var codes [16]int
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range codes {
+		wg.Go(func() {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", p.URL, nil)
+			<-start
+			a.app.ServeHTTP(w, r)
+			codes[i] = w.Code
+		})
+	}
+	close(start)
+	wg.Wait()
+	successes := 0
+	for _, code := range codes {
+		switch code {
+		case 200:
+			successes++
+		case 404:
+		default:
+			t.Fatal("unexpected status", code)
+		}
+	}
+	if successes != 3 {
+		t.Fatal("successful downloads", successes)
+	}
+}
+
+func TestPackageCapacityAndCleanup(t *testing.T) {
+	a := packageAdmin(t)
+	now := time.Now()
+	var keys []string
+	for i := range 1001 {
+		at := now.Add(time.Duration(i-1000) * time.Millisecond)
+		p := a.app.links.issue(strconv.Itoa(i), "", token(), "test", at)
+		keys = append(keys, config.Digest(strings.TrimPrefix(p.URL, "/pkg/")))
+	}
+	links := a.app.links.byHash
+	if len(links) != 1000 || links[keys[0]] != nil || links[keys[1]] == nil {
+		t.Fatal("oldest link was not evicted")
+	}
+	for _, hash := range keys[1:11] {
+		links[hash].expires = now
+	}
+	a.app.Cleanup(t.Context())
+	if len(links) != 990 || links[keys[1]] != nil || links[keys[11]] == nil {
+		t.Fatal("hourly cleanup retained expired links or removed live links")
+	}
+}
