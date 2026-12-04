@@ -155,15 +155,15 @@ const ERR = {
   network: '连不上服务器，请检查网络', unauthorized: '登录已失效，请重新登录', bad_password: '密码不对', admin_disabled: '后台尚未启用',
   bad_setup_token: '初始化口令有误，请核对最近一次启动日志中的口令。',
   setup_required: '请先设置管理员密码', setup_expired: '设置时间已过，请重启服务后再试', already_set: '管理员密码已经设置过了，请直接登录',
-  invalid_password: '密码至少 10 个字符', password_managed_by_config: '密码写在服务器的 config.toml 里（admin_password_hash），请在那里修改',
+  invalid_password: '密码至少 10 个字符', password_managed_by_config: '密码由服务器 config.toml 的 admin_password_hash 管理，请在那里修改',
   bad_origin: '请求来源不正确，请刷新页面后重试', invalid_input: '输入格式不正确', unsupported_content_type: '请求格式不正确',
   invalid_name: '名称需为 1–40 个字符，且不能包含控制字符', invalid_packages: '包名格式不正确，或超过 50 个', invalid_expires_at: '到期时间必须晚于现在',
   name_taken: '已有同名的令牌', revoked: '该令牌已作废，不能修改', invalid_id: '设备 ID 只能包含字母、数字、- 和 _，以字母或数字开头，最长 32 位',
-  id_taken: '这个设备 ID 已被使用（包括已作废的设备）', invalid_to: '包名格式不正确', invalid_title: '标题不能为空，最长 256 个字符',
+  id_taken: '这个设备 ID 已被使用，作废的设备也占用 ID', invalid_to: '包名格式不正确', invalid_title: '标题不能为空，最长 256 个字符',
   invalid_body: '正文最长 4096 个字符', invalid_link: '链接最长 2048 个字符', invalid_channel: '类别名最长 40 个字符', invalid_importance: '重要性取值不正确',
-  invalid_collapse_id: '替换标识最长 64 个字符（撤回时必填）', invalid_user_id: '用户 ID 不正确', invalid_ttl: '有效期不正确',
+  invalid_collapse_id: '替换标识最长 64 个字符，撤回时必填', invalid_user_id: '用户 ID 不正确', invalid_ttl: '有效期不正确',
   invalid_icon_name: '图标名只能包含字母、数字、. _ -，最长 64 位', unknown_icon: '图标不存在，请先上传', unknown_device: '设备不存在或已作废',
-  no_devices: '还没有可用的设备，请先在“设备”页添加', invalid_png: '不是有效的 PNG，或宽高超过 512 像素', too_large: '文件太大（上限 64 KB）',
+  no_devices: '还没有可用的设备，请先在“设备”页添加', invalid_png: '不是有效的 PNG，或宽高超过 512 像素', too_large: '文件太大，上限 64 KB',
   not_found: '要操作的对象不存在，可能已被删除', database_error: '服务器数据库出错，请稍后再试', invalid_body_size: '内容太长',
 };
 class ApiError extends Error {
@@ -518,7 +518,7 @@ function renderOverview() {
     h('div', { class: 'tiles' },
       tile('24 小时发送', [fmtNum(st.sent), '条'], `送达 ${fmtNum(st.delivered)} · 失败 ${fmtNum(failed)}`),
       tile('送达率', pct, pending ? `${pending} 条等待送达` : '没有积压', pending ? 'warn' : ''),
-      tile('送达延迟（中位数）', msParts(lat.p50), `p95 ${fmtMs(lat.p95)} · 最长 ${fmtMs(lat.max)}`),
+      tile('送达延迟中位数', msParts(lat.p50), `p95 ${fmtMs(lat.p95)} · 最长 ${fmtMs(lat.max)}`),
       tile('设备在线', [String(online), `/ ${o.devices.length}`],
         !o.devices.length ? '还没有设备' : online === o.devices.length ? '全部在线' : `${o.devices.length - online} 台离线`,
         !o.devices.length ? '' : online === o.devices.length ? 'ok' : 'warn')),
@@ -585,11 +585,11 @@ const fallbackNote = '未能连回本地址确认证书，按地址类型判断'
 function serverCard(s) {
   const access = S.server.access;
   const address = access.error ? accessErrors[access.error]
-    : access.tls === 'pinned' ? '直连（自签证书，按公钥指纹校验）' : '经反代（公共证书）';
+    : access.tls === 'pinned' ? '直连，按公钥指纹校验' : '经反代，按公共证书校验';
   return h('section', { class: 'card' }, cardHead('服务器'), h('div', { class: 'card-body' }, h('dl', { class: 'kv' },
     h('dt', {}, '当前地址'), h('dd', {}, address, !access.checked && h('small', { class: 'fingerprint-hint' }, fallbackNote)),
     h('dt', {}, '版本'), h('dd', {}, `v${S.server.version}`),
-    h('dt', {}, '公钥指纹（pin）'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.pin),
+    h('dt', {}, '公钥指纹'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.pin),
       btn('复制', { kind: 'sm', icon: 'copy', onClick: () => copy(S.server.pin, '已复制公钥指纹') })),
     h('dt', {}, '证书指纹'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.cert_sha256),
       h('small', { class: 'fingerprint-hint' }, '直连时可与浏览器证书详情中的 SHA-256 指纹核对。')),
@@ -620,7 +620,7 @@ function chart24(series) {
       h('thead', {}, h('tr', {}, ['时段', '发送', '已送达', '失败', '未确认'].map(t => h('th', { scope: 'col' }, t)))),
       h('tbody', {}, rows.slice().reverse().map(r => h('tr', {}, h('td', {}, hourRange(r.t)), h('td', {}, r.sent), h('td', {}, r.ok), h('td', {}, r.fail), h('td', {}, r.other)))))));
   const wrap = h('div', { class: 'chart' },
-    h('div', { class: 'legend' }, h('span', {}, sw('sw-ok'), '已送达'), h('span', {}, sw('sw-fail'), '失败'), h('span', {}, sw('sw-other'), '未确认（等待中或未送达）')),
+    h('div', { class: 'legend' }, h('span', {}, sw('sw-ok'), '已送达'), h('span', {}, sw('sw-fail'), '失败'), h('span', {}, sw('sw-other'), '未确认')),
     plot, tip, table);
   let active = -1, geo = null;
 
@@ -1056,7 +1056,7 @@ function showDeviceSecret(title, res) {
 }
 function addDevice() {
   const id = h('input', { type: 'text', required: true, maxlength: 32, class: 'mono', placeholder: '例如 mi14', autocomplete: 'off', spellcheck: 'false' });
-  const name = h('input', { type: 'text', maxlength: 40, placeholder: '例如：小米 14（可选）', autocomplete: 'off' });
+  const name = h('input', { type: 'text', maxlength: 40, placeholder: '选填，例如：小米 14', autocomplete: 'off' });
   openDialog({
     title: '添加设备',
     body: h('div', { class: 'stack' }, field('设备 ID', id, '字母、数字、- 和 _，以字母或数字开头，最长 32 位。创建后不能修改，发送时用它指定设备。'), field('显示名称', name)),
@@ -1095,7 +1095,7 @@ function resetDevice(d) {
 function revokeDevice(d) {
   confirmDialog({
     title: '作废设备', ok: '作废',
-    text: ['作废“', strong(d.name || d.id), '”后，手机会立即断开连接', d.pending ? `，队列里 ${d.pending} 条未送达的消息会被删除` : '', '。之后可以用“重新启用”恢复（会生成新令牌）。'],
+    text: ['作废“', strong(d.name || d.id), '”后，手机会立即断开连接', d.pending ? `，队列里 ${d.pending} 条未送达的消息会被删除` : '', '。之后可以用“重新启用”恢复，会生成新令牌。'],
     onOk: async () => { await api('POST', `devices/${encodeURIComponent(d.id)}/revoke`); toast('设备已作废'); reload(loadDevices); },
   });
 }
@@ -1155,14 +1155,14 @@ function renderSend() {
   const body = bind('body', h('textarea', { rows: 3, maxlength: 4096 }));
   const link = bind('link', h('input', { type: 'text', maxlength: 2048, placeholder: '例如 tg://resolve?domain=telegram，留空打开应用首页', spellcheck: 'false' }));
   const device = bind('device', h('select', {}, opt('', '全部设备'), devs.map(d => opt(d.id, d.name ? `${d.name}（${d.id}）` : d.id))));
-  const importance = bind('importance', h('select', {}, opt('', '高（默认，弹出横幅）'), opt('default', '默认（不弹出）'), opt('low', '低（静默）')));
+  const importance = bind('importance', h('select', {}, opt('', '高：弹出横幅'), opt('default', '中：不弹出'), opt('low', '低：静默')));
   const channel = bind('channel', h('input', { type: 'text', maxlength: 40, placeholder: '推送' }));
   const collapse = bind('collapse_id', h('input', { type: 'text', maxlength: 64, class: 'mono', placeholder: '例如 cpu-alert', spellcheck: 'false' }));
   const iconOpts = () => [opt('', '不使用'), S.icons.map(i => opt(i.name, i.name))];
   const bigIcon = bind('icon', h('select', {}, iconOpts()));
   const smallIcon = bind('small_icon', h('select', {}, iconOpts()));
-  const ttl = bind('ttl', h('select', {}, opt('', '7 天（默认）'), opt('600', '10 分钟'), opt('3600', '1 小时'), opt('86400', '1 天'), opt('2592000', '30 天')));
-  const user = bind('user_id', h('select', {}, opt('0', '主用户'), opt('999', '应用分身（999）')));
+  const ttl = bind('ttl', h('select', {}, opt('', '7 天'), opt('600', '10 分钟'), opt('3600', '1 小时'), opt('86400', '1 天'), opt('2592000', '30 天')));
+  const user = bind('user_id', h('select', {}, opt('0', '主用户'), opt('999', '应用分身 999')));
   const more = h('details', { class: 'more', open: f.more, ontoggle: e => { f.more = e.currentTarget.open; } },
     h('summary', {}, icon('chevron', 14), '更多选项'),
     h('div', { class: 'form-grid' },
@@ -1175,7 +1175,7 @@ function renderSend() {
   const formErr = h('p', { class: 'form-error', role: 'alert', hidden: true });
   const form = h('form', { class: 'card card-body stack', novalidate: true },
     field('以哪个应用的名义显示', to, '填包名。通知会用这个应用的名字和图标显示，点按打开它。'), chips,
-    field('标题', title), field('正文', body), field('点按后打开（可选）', link), more, formErr,
+    field('标题', title), field('正文', body), field('点按后打开', link), more, formErr,
     h('div', { class: 'form-actions' }, sendBtn, cancelBtn));
 
   // Right column: live preview, curl, result.
@@ -1330,7 +1330,7 @@ function uploadCard() {
   });
   return h('section', { class: 'card' }, cardHead('上传图标'), h('div', { class: 'card-body upload' }, drop,
     h('div', { class: 'stack' }, field('图标名', name), note, err, h('div', { class: 'form-actions' }, up),
-      h('span', { class: 'field-hint' }, '大图标（icon）显示在通知右侧；小图标（small_icon）显示在状态栏，只使用透明通道。'))));
+      h('span', { class: 'field-hint' }, '大图标 icon 显示在通知右侧；小图标 small_icon 显示在状态栏，只使用透明通道。'))));
 }
 function deleteIcon(i) {
   confirmDialog({

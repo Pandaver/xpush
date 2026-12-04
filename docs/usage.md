@@ -10,9 +10,9 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
   "$XPUSH/api/send"
 ```
 
-**直连部署（自签证书）**：所有 curl 命令都加上 `-k --pinnedpubkey 'sha256//<公钥指纹>'`。`-k` 跳过 CA 校验，`--pinnedpubkey` 保证连的确实是你的服务器，两者要一起用。指纹在后台概览页可以复制，也可以在服务器的 Compose 目录运行 `docker compose exec xpush xpush-server show-pin`。用其他语言的 HTTP 库时同理：关闭 CA 校验的同时务必自行比对公钥指纹，或者把服务器的 `tls.crt` 设为唯一信任的证书。
+**直连部署**：所有 curl 命令都加上 `-k --pinnedpubkey 'sha256//<公钥指纹>'`。`-k` 跳过 CA 校验，`--pinnedpubkey` 保证连的确实是你的服务器，两者要一起用。指纹在后台概览页可以复制，也可以在服务器的 Compose 目录运行 `docker compose exec xpush xpush-server show-pin`。用其他语言的 HTTP 库时同理：关闭 CA 校验的同时务必自行比对公钥指纹，或者把服务器的 `tls.crt` 设为唯一信任的证书。
 
-常用字段（完整列表见 `docs/design.md` §2.1）：
+常用字段如下，完整列表见 [设计文档](design.md) §2.1。
 
 | 字段 | 说明 |
 |---|---|
@@ -43,10 +43,10 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
 
 ## 手机端
 
-- 状态、配置、测试通知、日志：KernelSU（或 KernelSU-Next）管理器 → 模块 → XPush → WebUI。
-- 命令行（root）：`/data/adb/modules/xpush/bin/xpushd status`。
+- 状态、配置、测试通知、日志：KernelSU 管理器 → 模块 → XPush → WebUI。
+- 命令行，需要 root：`/data/adb/modules/xpush/bin/xpushd status`。
 - 文件：配置 `/data/adb/xpush/config.toml`，日志 `/data/adb/xpush/xpushd.log`、`service.log`。
-- 临时停用：`touch /data/adb/xpush/disable` 后在管理器里点“执行”（或重启）；删除该文件恢复。
+- 临时停用：`touch /data/adb/xpush/disable` 后在管理器里点“执行”或重启手机；删除该文件恢复。
 - 目标应用必须开着通知权限，否则消息会被记为 `notifications_disabled`。
 - 每个目标应用首次收到消息时要启动一个通知进程（约 1–1.5 秒），之后常驻，送达约 0.3 秒；最多同时常驻 4 个应用。
 

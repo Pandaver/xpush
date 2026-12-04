@@ -1,6 +1,6 @@
 # nginx 反代
 
-有域名、想让 nginx 持正式证书（例如 Let's Encrypt）对外时使用反代模式。只有公网 IP 时不需要 nginx，见 [README](../README.md#快速开始公网-ip-直连)。
+有域名、想让 nginx 持正式证书（例如 Let's Encrypt）对外时使用反代模式。只有公网 IP 时不需要 nginx，见 [README](../README.md#快速开始)。
 
 服务端始终只提供 HTTPS。反代模式下容器只发布到宿主机回环地址，nginx 反代到 `https://127.0.0.1:18900`；nginx 默认不校验上游证书，所以服务端的自签证书不影响反代。
 
@@ -21,9 +21,9 @@ XPUSH_MODE=proxy
 
 ## 2. nginx
 
-**关键：`/ws` 的 `proxy_read_timeout` 和 `proxy_send_timeout` 必须远大于手机的最长心跳间隔（60 分钟）**，否则 nginx 会断开空闲连接，手机只能频繁心跳，耗电成倍增加。
+**关键：`/ws` 的 `proxy_read_timeout` 和 `proxy_send_timeout` 必须远大于手机最长 60 分钟的心跳间隔**，否则 nginx 会断开空闲连接，手机只能频繁心跳，耗电成倍增加。
 
-在站点的 `server { … }`（已配置好 443 和证书）里加：
+在已配置好 443 和证书的站点 `server { … }` 里加：
 
 ```nginx
     # TLS 会话复用：手机重连时少一次完整握手
@@ -79,13 +79,13 @@ XPUSH_MODE=proxy
 
 要求：
 
-- `Host` 必须原样保留浏览器访问时的主机名和端口（所以用 `$http_host` 而不是 `$host`，后者会丢掉非 443 的端口号）。后台按它校验 `Origin`，安装包里的服务器地址也取自它；不对时浏览器登录会返回 403。
+- `Host` 必须原样保留浏览器访问时的主机名和端口，所以用 `$http_host`；`$host` 会丢掉非 443 的端口号。后台按它校验 `Origin`，安装包里的服务器地址也取自它；不对时浏览器登录会返回 403。
 - `X-Real-IP` 必须由 nginx 用 `$remote_addr` 覆盖，不能透传客户端发来的值。
 - 如果 `ssl_session_cache` 在 http 块里已有同名配置会冲突，删掉这里那一行。
-- 用 Caddy、Traefik 等其他反代时，要关闭对上游证书的校验（它们默认会校验，服务端是自签证书），并让 `/ws` 走 HTTP/1.1。
+- 用 Caddy、Traefik 等其他反代时，要关闭对上游证书的校验，它们默认会校验，而服务端是自签证书，并让 `/ws` 走 HTTP/1.1。
 - 不要给这个站点套 CDN：多数 CDN 的 WebSocket 空闲超时远小于 60 分钟。站点的 WAF / 防 CC 规则可能误拦长连接，出问题先对该站点关闭。
 
-配好后验证（应返回 401）：
+配好后验证，应返回 401：
 
 ```sh
 curl -i https://push.example.com/ws
@@ -93,10 +93,10 @@ curl -i https://push.example.com/ws
 
 ## 宝塔面板
 
-可以直接用“反向代理”建站，目标 URL 填 `https://127.0.0.1:18900`（它会自动带上 WebSocket 升级头），然后：
+可以直接用“反向代理”建站，目标 URL 填 `https://127.0.0.1:18900`，它会自动带上 WebSocket 升级头，然后：
 
 1. 在“SSL”里申请并开启证书；
-2. 在站点“配置文件”里把 `proxy_read_timeout`、`proxy_send_timeout` 从默认的 600s 改成 7200s（**必须**）。之后若在界面里重新保存反代设置，要再检查一遍；
+2. 在站点“配置文件”里把 `proxy_read_timeout`、`proxy_send_timeout` 从默认的 600s 改成 7200s，**必须改**。之后若在界面里重新保存反代设置，要再检查一遍；
 3. 核对 `Host` 和 `X-Real-IP` 两个请求头符合上面的要求。
 
 ## 从 v0.3 升级

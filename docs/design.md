@@ -3,7 +3,9 @@
 > 目标：自建推送。手机上不装任何 App，只装一个 KernelSU 模块；服务器发来的消息以**目标应用的名义**显示为系统通知，点击按 scheme **直接**打开目标应用。
 > **第一优先级是耗电低**，其次是延迟低（服务器收到后数秒内弹出）。
 
-## 0. 已验证的事实（2026-12-04，小米 14 / HyperOS 3.0 / Android 16 / KernelSU-Next）
+## 0. 已验证的事实
+
+验证环境：小米 14、HyperOS 3.0、Android 16、KernelSU-Next。
 
 | 事项 | 结论 |
 |---|---|
@@ -33,7 +35,7 @@
   └─ webroot/   KernelSU WebUI
 ```
 
-## 2. 服务器（`server/`）
+## 2. 服务器
 
 - Go，`CGO_ENABLED=0`；`github.com/coder/websocket`（关闭压缩）；`modernc.org/sqlite`。
 - Docker 多阶段构建，`linux/amd64` 和 `linux/arm64`，镜像发布在 GHCR；数据卷 `./data:/data`，容器用户 65532。
@@ -89,7 +91,9 @@
 - `GET /healthz`。
 - 已确认的消息立即删除正文（只在统计表留 seq、时间、结果）。每小时清理过期消息和 7 天前的统计。
 
-### 2.2 WebSocket 协议（`GET /ws`，`Authorization: Bearer <device_token>`）
+### 2.2 WebSocket 协议
+
+`GET /ws`，请求头 `Authorization: Bearer <device_token>`。
 
 JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答客户端请求；绝不主动发 ping 或保活帧。**
 
@@ -107,13 +111,13 @@ JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答�
 - 读超时 2 小时（只清理死连接）；写超时 10 s，失败即关连接，消息留在库里。
 - 收到 ack 时记录送达延迟。
 
-## 3. 手机守护进程 xpushd（`daemon/`）
+## 3. 手机守护进程 xpushd
 
 - Rust，`aarch64-linux-android`（minSdk 34），NDK 交叉编译（`tools/android-build/`）。tokio `current_thread`；rustls（TLS 1.3，会话缓存用于快速重连）：配置了 `server_pin` 时只比对服务器公钥的 SHA-256（不校验 CA、主机名和有效期，握手签名照常校验），否则按 webpki-roots 的公共 CA 校验；tokio-tungstenite。DNS 走 bionic `getaddrinfo`（netd）。
 - 单实例：`flock(/data/adb/xpush/xpushd.lock)`。
 - socket 选项：`TCP_NODELAY`、`TCP_USER_TIMEOUT=20000`，不开 `SO_KEEPALIVE`。
 
-### 3.1 时间与唤醒（耗电关键）
+### 3.1 时间与唤醒
 
 - 所有空闲时长、T、退避都用 `CLOCK_BOOTTIME`。tokio 的 `Instant`/`sleep` 是 MONOTONIC，深睡不走，**禁止**用于超过 30 s 的定时。
 - 长定时（兜底心跳、重连退避、失败重试）用一个 `timerfd_create(CLOCK_BOOTTIME_ALARM)`（失败则退回 `CLOCK_BOOTTIME` 并告警），注册到 tokio（`AsyncFd`）。任何时刻最多一个长定时生效。
@@ -128,7 +132,9 @@ JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答�
 - 网络键：mobile → `mobile`；wifi → `wifi:<默认网关 MAC>`（网关从该接口的路由表取，Android 接口路由表 id = ifindex + 1000，MAC 从邻居表取；取不到就用 `wifi`）；other → 接口名。
 - idletimer 标签是 netId。netId→接口：读 ip rule（RTM_GETRULE），找 fwmark 低 16 位 = netId 的规则对应的路由表，表 id − 1000 = ifindex。映射失败时：连接在 mobile 上则接受所有标签的事件，在 wifi 上则忽略蜂窝标签。
 
-### 3.3 心跳（每个网络键一套状态，持久化）
+### 3.3 心跳
+
+每个网络键一套状态，持久化保存。
 
 参数：初始 T=240 s，下限 60 s，步长 = max(120 s, T/4)，上限 mobile 1680 s / wifi 3600 s / other 600 s。（v1.2：真机熄屏时网卡每 30–60 s 就被唤醒，旧规则下兜底永不触发、T 学不上去，故改为试探也可搭车完成。）
 
@@ -193,7 +199,7 @@ hb_max_wifi = 3600
 log_level = "info"
 ```
 
-## 4. notifier（`notifier/`）
+## 4. notifier
 
 > notifier 现在**每个目标 (pkg, user) 一个进程，以该应用 uid 运行**（由 xpushd fork + setuid 拉起，池上限 4，LRU），全部调用以应用身份进行（`opPkg=pkg`）；小图标默认用应用桌面图标资源。下文中以 root + `opPkg="android"` 代发的描述是早期方案，细节以代码为准。
 
@@ -214,7 +220,7 @@ log_level = "info"
   - 图标：`BitmapFactory` 先 `inJustDecodeBounds`，按 `inSampleSize` 缩到 ≤ 512 px 再解码；失败就忽略该图标。**禁止 Paint/Canvas 画文字**。默认小图标是直接写像素生成的白色实心圆。
   - Binder 失效（`DeadObjectException`）→ 重新获取服务重试一次，仍失败返回 `temporary`；连续多次则退出，由 xpushd 重启。
 
-## 5. 模块（`module/`）
+## 5. 模块
 
 - `service.sh`：等 `sys.boot_completed=1` **且用户 0 已解锁**（`sys.user.0.ce_available=true`，待真机核实属性名）；token 未填只写日志；守护循环：退出码 0 立即重启，非 0 按 5 s→15 s→60 s→300 s 退避（正常运行 > 10 分钟后复位）；存在 `/data/adb/xpush/disable` 时不启动；`oom_score_adj=-1000`。
 - `customize.sh`：`bin/xpushd` 0755、`notifier.dex` 0444、`/data/adb/xpush` 0700、`config.toml` 0600（不存在时从示例复制）。
@@ -233,7 +239,7 @@ log_level = "info"
 6. 待机 24 h：兜底心跳占全部心跳 < 20%；Battery Historian 中 xpushd、notifier 无异常唤醒。
 7. 服务器从不主动发包；Wi-Fi 下连接能空闲 ≥ 30 分钟不被中间设备断开。
 
-## 7. 暂不做（后续版本）
+## 7. 暂不做
 
 - `priority=normal`（攒到心跳时下发）：与累计确认有冲突，v1 去掉，所有消息立即下发。
 - VPN 开启时绕过 VPN 直连（`SO_MARK` 带 protect 位）。v1：VPN 开着时连接走 VPN。

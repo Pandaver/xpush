@@ -559,10 +559,10 @@ function renderRuntime(s) {
   const kv = $('runtime'); kv.replaceChildren();
   const rows = [
     ['进程', s.pid ? `PID ${s.pid}` : '—'], ['启动于', s.started_at ? clock(s.started_at, true) : '—'],
-    ['证书校验', s.tls === 'pinned' ? '固定服务器公钥' : s.tls === 'ca' ? '公共证书（CA）' : '—'],
+    ['证书校验', s.tls === 'pinned' ? '固定服务器公钥' : s.tls === 'ca' ? '公共证书' : '—'],
     ['重连', Number.isFinite(s.reconnects) ? `${s.reconnects} 次` : '—'], ['心跳无回应', Number.isFinite(s.pong_timeouts) ? `${s.pong_timeouts} 次` : '—'],
     ['通知进程重启', Number.isFinite(s.notifier_restarts) ? `${s.notifier_restarts} 次` : '—'],
-    ['唤醒定时器', s.alarm_clock === 'boottime_alarm' ? '可唤醒深睡' : s.alarm_clock === 'boottime' ? '不能唤醒深睡（降级）' : '—'],
+    ['唤醒定时器', s.alarm_clock === 'boottime_alarm' ? '可唤醒深睡' : s.alarm_clock === 'boottime' ? '不能唤醒深睡，已降级' : '—'],
     ['网卡活跃事件', s.uevent_active === true ? '已监听' : s.uevent_active === false ? '未监听' : '—'],
     ['最近错误', s.last_error || '无']
   ];
@@ -776,7 +776,7 @@ function currentCfg() {
   return c;
 }
 function buildToml(c) {
-  const L = ['# XPush 配置（由 WebUI 保存）', `server = ${JSON.stringify(c.server)}`, `token = ${JSON.stringify(c.token)}`];
+  const L = ['# XPush 配置，由 WebUI 保存', `server = ${JSON.stringify(c.server)}`, `token = ${JSON.stringify(c.token)}`];
   if (c.server_pin) L.push(`server_pin = ${JSON.stringify(c.server_pin)}`);
   if (c.module_dir) L.push(`module_dir = ${JSON.stringify(c.module_dir)}`);
   L.push(`allow_packages = ${JSON.stringify(c.allow_packages)}`, `log_level = ${JSON.stringify(c.log_level)}`);
