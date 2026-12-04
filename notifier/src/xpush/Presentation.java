@@ -21,10 +21,11 @@ import java.util.Locale;
 final class Presentation {
     private final Icon defaultSmall = circle();
 
-    Notification build(Context ctx, Request r, String channelId) {
+    Notification build(Context ctx, Request r, String channelId, Icon derivedSmall) {
         Bitmap small = decode(r.smallIcon);
+        Icon fallback = derivedSmall != null ? derivedSmall : defaultSmall;
         Notification.Builder builder = new Notification.Builder(ctx, channelId)
-                .setSmallIcon(small == null ? defaultSmall : maskIcon(small))
+                .setSmallIcon(small == null ? fallback : maskIcon(small))
                 .setContentTitle(r.title).setAutoCancel(true).setShowWhen(true);
         if (!r.body.isEmpty()) builder.setContentText(r.body).setStyle(new Notification.BigTextStyle().bigText(r.body));
         Bitmap large = decode(r.largeIcon);

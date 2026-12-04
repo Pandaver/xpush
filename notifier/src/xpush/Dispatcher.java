@@ -45,6 +45,7 @@ final class Dispatcher {
     private final Context system;
     private final Map<String, Target> targets = new HashMap<>();
     private final Presentation presentation = new Presentation();
+    private final AutoIcon autoIcon = new AutoIcon();
     private final Class<?> manager = Class.forName("android.app.INotificationManager");
     private Object service;
     private int deadRequests;
@@ -141,7 +142,8 @@ final class Dispatcher {
         if (current == null) throw new Failure("temporary", "Channel disappeared");
         if (current.getImportance() == NotificationManager.IMPORTANCE_NONE)
             throw new Failure("channel_disabled", "Channel is disabled");
-        Notification n = presentation.build(target.context, r, id);
+        Notification n = presentation.build(target.context, r, id,
+                r.smallIcon.isEmpty() ? autoIcon.get(target.context, r.pkg, target.version) : null);
         Hidden.call(Hidden.method(manager, "enqueueNotificationWithTag", S, S, S, I, Notification.class, I),
                 service, r.pkg, "android", r.tag, r.id, n, r.user);
     }
