@@ -24,13 +24,25 @@
       <p id="login-err" class="form-error" role="alert" hidden></p>
       <button id="login-btn" class="btn primary block" type="submit">登录</button>
     </form>
-    <div id="login-disabled" class="login-disabled" hidden>
-      <p>服务器还没有设置管理员密码。在服务器上执行（输入密码时不会显示）：</p>
-      <pre class="code-pre">cd /opt/xpush/server
-IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose exec -T xpush xpush-server hash-password; unset P</pre>
-      <p>把输出的那一行写进 <code>data/config.toml</code> 的开头（放在任何 <code>[[…]]</code> 段之前）：</p>
-      <pre class="code-pre">admin_password_hash = "pbkdf2-sha256$…"</pre>
-      <p>然后执行 <code>docker compose restart</code>，再刷新本页。</p>
+    <form id="setup-form" class="login-form" hidden>
+      <label class="field">
+        <span class="field-label">管理员密码</span>
+        <input id="setup-pw" type="password" autocomplete="new-password" minlength="10" required>
+      </label>
+      <label class="field">
+        <span class="field-label">再输入一次</span>
+        <input id="setup-pw2" type="password" autocomplete="new-password" minlength="10" required>
+      </label>
+      <p class="field-hint">至少 10 个字符。之后用它登录本页面。</p>
+      <p id="setup-deadline" class="setup-deadline"></p>
+      <p id="setup-err" class="form-error" role="alert" hidden></p>
+      <button id="setup-btn" class="btn primary block" type="submit">设置并进入后台</button>
+    </form>
+    <div id="setup-expired" class="login-disabled" hidden>
+      <p>为了防止别人抢先设置，管理员密码只能在服务启动后 30 分钟内通过网页设置，现在已经超时。</p>
+      <p>在服务器上重启服务，然后在 30 分钟内刷新本页：</p>
+      <pre class="code-pre">cd /opt/xpush/server &amp;&amp; docker compose restart xpush</pre>
+    </div>
     </div>
   </div>
 </main>
@@ -42,6 +54,7 @@ IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose 
       <span><b>XPush</b><small id="ver">管理后台</small></span>
     </a>
     <nav id="nav" class="nav" aria-label="主导航"></nav>
+    <button id="chpw" class="side-logout side-chpw" type="button">修改密码</button>
     <button id="logout" class="side-logout" type="button">退出登录</button>
   </aside>
   <main class="main">
@@ -49,6 +62,7 @@ IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose 
       <img class="top-logo" src="logo.svg" alt="" width="30" height="30">
       <h1 id="page-title">概览</h1>
       <div id="top-actions" class="top-actions"></div>
+      <button id="chpw-m" class="icon-btn top-logout" type="button" aria-label="修改密码" title="修改密码"></button>
       <button id="logout-m" class="icon-btn top-logout" type="button" aria-label="退出登录" title="退出登录"></button>
     </header>
     <section id="view" class="view" aria-live="polite"></section>

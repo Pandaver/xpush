@@ -5,7 +5,7 @@
 
 const $ = id => document.getElementById(id);
 const S = {
-  version: '', page: '', overview: null, tokens: null, devices: null, icons: null,
+  version: '', pwSource: '', setupTimer: 0, page: '', overview: null, tokens: null, devices: null, icons: null,
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
 };
 
@@ -66,6 +66,7 @@ const ICONS = {
   ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
 function icon(name, size = 18) {
   const span = document.createElement('span');
@@ -150,6 +151,8 @@ const RESULT = {
 const resultText = r => RESULT[r] || r || '失败';
 const ERR = {
   network: '连不上服务器，请检查网络', unauthorized: '登录已失效，请重新登录', bad_password: '密码不对', admin_disabled: '后台尚未启用',
+  setup_required: '请先设置管理员密码', setup_expired: '设置时间已过，请重启服务后再试', already_set: '管理员密码已经设置过了，请直接登录',
+  invalid_password: '密码至少 10 个字符', password_managed_by_config: '密码写在服务器的 config.toml 里（admin_password_hash），请在那里修改',
   bad_origin: '请求来源不正确，请刷新页面后重试', invalid_input: '输入格式不正确', unsupported_content_type: '请求格式不正确',
   invalid_name: '名称需为 1–40 个字符，且不能包含控制字符', invalid_packages: '包名格式不正确，或超过 50 个', invalid_expires_at: '到期时间必须晚于现在',
   name_taken: '已有同名的令牌', revoked: '该令牌已作废，不能修改', invalid_id: '设备 ID 只能包含字母、数字、- 和 _，以字母或数字开头，最长 32 位',
@@ -183,7 +186,7 @@ async function api(method, path, body) {
   if (!res.ok) {
     const code = (data && data.error) || `http_${res.status}`;
     if (code === 'unauthorized' && path !== 'session' && path !== 'login') showLogin('登录已失效，请重新登录');
-    if (code === 'admin_disabled') showLogin('', true);
+    if (code === 'setup_required' || code === 'setup_expired') showSetup(code, data);
     throw new ApiError(code, res.status, data);
   }
   return data;
@@ -335,7 +338,7 @@ async function showPage(name, { quiet = false } = {}) {
     // Pages holding user input (send) are rendered once from cache and not replaced on refresh.
     if (!(p.keepOnRefresh && had)) repaint();
   } catch (e) {
-    if (S.page !== name || e.code === 'unauthorized' || e.code === 'admin_disabled') return;
+    if (S.page !== name || ['unauthorized', 'setup_required', 'setup_expired'].includes(e.code)) return;
     if (!had) view.replaceChildren(h('div', { class: 'error-state' }, icon('alert', 28), h('span', {}, errText(e)), btn('重试', { onClick: () => { S.page = ''; showPage(name); } })));
     else if (!quiet) toast(errText(e), 'bad');
   } finally {
@@ -348,19 +351,37 @@ async function reload(...loaders) {
 }
 
 /* ---------------- session ---------------- */
-function showLogin(message = '', disabled = false) {
+// Auth screen modes: login, setup (first run, within the setup window), expired (window passed).
+function authScreen(mode, message = '') {
   clearInterval(S.timer);
+  clearInterval(S.setupTimer);
   S.page = '';
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   $('app').hidden = true;
   $('login').hidden = false;
-  $('login-form').hidden = disabled;
-  $('login-disabled').hidden = !disabled;
-  $('login-sub').textContent = disabled ? '后台尚未启用' : '请输入管理员密码';
-  const err = $('login-err');
+  $('login-form').hidden = mode !== 'login';
+  $('setup-form').hidden = mode !== 'setup';
+  $('setup-expired').hidden = mode !== 'expired';
+  $('login-sub').textContent = { login: '请输入管理员密码', setup: '首次使用，请设置管理员密码', expired: '设置时间已过' }[mode];
+  const err = $(mode === 'setup' ? 'setup-err' : 'login-err');
   err.textContent = message; err.hidden = !message;
   document.title = 'XPush 管理后台';
-  if (!disabled) setTimeout(() => $('login-pw').focus(), 0);
+  const focus = { login: 'login-pw', setup: 'setup-pw' }[mode];
+  if (focus) setTimeout(() => $(focus).focus(), 0);
+}
+function showLogin(message = '') { authScreen('login', message); }
+function showSetup(code, data) {
+  if (code === 'setup_expired' || !data || !data.setup_deadline) { authScreen('expired'); return; }
+  if (!$('setup-form').hidden && !$('login').hidden) return;
+  authScreen('setup');
+  const deadline = data.setup_deadline;
+  const tick = () => {
+    const left = deadline - Date.now();
+    if (left <= 0) { authScreen('expired'); return; }
+    $('setup-deadline').textContent = `为防止被他人抢先设置，请在 ${fmtClock(deadline)} 前完成（还剩 ${Math.max(1, Math.ceil(left / 60000))} 分钟）。`;
+  };
+  tick();
+  S.setupTimer = setInterval(tick, 15000);
 }
 function showApp() {
   $('login').hidden = true;
@@ -379,20 +400,29 @@ async function boot() {
   }
   $('logout').prepend(icon('logout'));
   $('logout-m').append(icon('logout', 20));
+  $('chpw').prepend(icon('lock'));
+  $('chpw-m').append(icon('lock', 20));
   for (const b of [$('logout'), $('logout-m')]) b.addEventListener('click', logout);
+  for (const b of [$('chpw'), $('chpw-m')]) b.addEventListener('click', changePassword);
   $('login-form').addEventListener('submit', login);
+  $('setup-form').addEventListener('submit', setup);
   window.addEventListener('hashchange', () => { if (!$('app').hidden) showPage(currentPage()); });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && S.page === 'overview' && !$('app').hidden) showPage('overview', { quiet: true });
   });
   try {
-    const s = await api('GET', 'session');
-    S.version = s.version || '';
-    showApp();
+    await enterApp();
   } catch (e) {
-    if (e.code === 'admin_disabled') showLogin('', true);
-    else showLogin(e.code === 'unauthorized' ? '' : errText(e));
+    if (e.code === 'setup_required' || e.code === 'setup_expired') return; // api() already switched screens
+    showLogin(e.code === 'unauthorized' ? '' : errText(e));
   }
+}
+async function enterApp() {
+  const s = await api('GET', 'session');
+  S.version = s.version || '';
+  S.pwSource = s.password_source || '';
+  for (const b of [$('chpw'), $('chpw-m')]) b.hidden = S.pwSource === 'config';
+  showApp();
 }
 async function login(e) {
   e.preventDefault();
@@ -402,16 +432,55 @@ async function login(e) {
   try {
     await api('POST', 'login', { password: pw.value });
     pw.value = '';
-    const s = await api('GET', 'session');
-    S.version = s.version || '';
-    showApp();
+    await enterApp();
   } catch (x) {
-    if (x.code === 'admin_disabled') return;
+    if (x.code === 'setup_required' || x.code === 'setup_expired') return;
     err.textContent = errText(x); err.hidden = false;
     pw.select();
   } finally {
     setBusy(b, false);
   }
+}
+async function setup(e) {
+  e.preventDefault();
+  const b = $('setup-btn'), pw = $('setup-pw'), pw2 = $('setup-pw2'), err = $('setup-err');
+  const fail = msg => { err.textContent = msg; err.hidden = false; };
+  err.hidden = true;
+  if ([...pw.value].length < 10) return fail(ERR.invalid_password);
+  if (pw.value !== pw2.value) return fail('两次输入的密码不一致');
+  setBusy(b, true);
+  try {
+    await api('POST', 'setup', { password: pw.value });
+    pw.value = pw2.value = '';
+    clearInterval(S.setupTimer);
+    await enterApp();
+    toast('管理员密码已设置');
+  } catch (x) {
+    if (x.code === 'already_set') showLogin(ERR.already_set);
+    else if (x.code === 'setup_expired') authScreen('expired');
+    else fail(errText(x));
+  } finally {
+    setBusy(b, false);
+  }
+}
+function changePassword() {
+  const pw = () => h('input', { type: 'password', required: true, autocomplete: 'new-password', minlength: 10 });
+  const cur = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  const next = pw(), again = pw();
+  openDialog({
+    title: '修改管理员密码',
+    body: h('div', { class: 'stack' }, field('当前密码', cur), field('新密码', next, '至少 10 个字符。'), field('再输入一次新密码', again),
+      h('p', { class: 'field-hint' }, '修改后，其他浏览器和设备上的登录会全部失效。')),
+    actions: [{ label: '取消' }, {
+      label: '修改', primary: true, onClick: async () => {
+        if ([...next.value].length < 10) throw new Error(ERR.invalid_password);
+        if (next.value !== again.value) throw new Error('两次输入的新密码不一致');
+        await api('POST', 'password', { current: cur.value, new: next.value });
+        toast('密码已修改，其他设备上的登录已失效');
+      },
+    }],
+  });
+  setTimeout(() => cur.focus(), 0);
 }
 async function logout() {
   try { await api('POST', 'logout'); } catch { /* cookie is cleared server-side either way */ }

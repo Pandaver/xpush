@@ -50,7 +50,10 @@ code{background:var(--surface-3);padding:1px 6px;border-radius:6px;word-break:br
 .nav a{display:flex;align-items:center;gap:11px;height:40px;padding:0 12px;border-radius:10px;color:var(--text-2);font-weight:560}
 .nav a:hover{background:var(--surface-2);color:var(--text);text-decoration:none}
 .nav a.active{background:var(--accent-soft);color:var(--accent-ink)}
-.side-logout{margin-top:auto;display:flex;align-items:center;gap:11px;height:40px;padding:0 12px;border:0;border-radius:10px;background:none;color:var(--text-3);cursor:pointer;text-align:left;font-weight:560}
+.side-chpw{margin-top:auto}
+.side-chpw+.side-logout{margin-top:0}
+.side-chpw[hidden]+.side-logout{margin-top:auto}
+.side-logout{display:flex;align-items:center;gap:11px;height:40px;padding:0 12px;border:0;border-radius:10px;background:none;color:var(--text-3);cursor:pointer;text-align:left;font-weight:560}
 .side-logout:hover{background:var(--surface-2);color:var(--text)}
 .main{min-width:0;padding:0 32px 56px}
 .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;height:68px;margin:0 -32px 4px;padding:0 32px;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
@@ -302,6 +305,7 @@ dialog.dlg::backdrop{background:rgba(10,12,16,.45);backdrop-filter:blur(2px)}
 .login-card h1{font-size:20px;font-weight:700}
 .login-sub{margin:4px 0 24px;color:var(--text-3)}
 .login-form{display:flex;flex-direction:column;gap:14px;text-align:left}
+.setup-deadline{font-size:13px;color:var(--warn);background:var(--warn-soft);border-radius:10px;padding:8px 12px}
 .login-disabled{display:flex;flex-direction:column;gap:10px;color:var(--text-2);font-size:13.5px;text-align:left}
 
 /* ---------- responsive ---------- */
