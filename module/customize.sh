@@ -2,6 +2,26 @@
 umask 077
 DATA=/data/adb/xpush
 
+[ "${API:-0}" -ge 31 ] || abort "! XPush 需要 Android 12 及以上"
+case "${ARCH:-}" in
+    arm64) ;;
+    x64) ui_print "- x86_64 设备，仅用于模拟器测试" ;;
+    *) abort "! XPush 只支持 arm64 手机" ;;
+esac
+
+# Report the root solution; behaviour itself relies on capability checks only.
+if [ "${KSU:-}" = true ]; then
+    ui_print "- root 方案：KernelSU ${KSU_VER:-} ${KSU_VER_CODE:-}"
+elif [ "${APATCH:-}" = true ]; then
+    ui_print "- root 方案：APatch ${APATCH_VER:-} ${APATCH_VER_CODE:-}"
+elif [ -n "${MAGISK_VER_CODE:-}" ]; then
+    ui_print "- root 方案：Magisk ${MAGISK_VER:-} ${MAGISK_VER_CODE}"
+    ui_print "- Magisk 不支持模块网页，可用 KsuWebUIStandalone、MMRL 或 WebUI X 打开 XPush 的状态和配置页面"
+    if [ "$MAGISK_VER_CODE" -lt 28000 ]; then
+        ui_print "- 当前 Magisk 没有模块的“执行”按钮，升级到 28 及以上即可在管理器里查看状态"
+    fi
+fi
+
 # Validate the entire preset before replacing any connection settings.
 apply_preset() {
     preset=$1 conf=$2 tmp="$2.tmp.$$"

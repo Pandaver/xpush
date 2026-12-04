@@ -1,5 +1,9 @@
 #!/system/bin/sh
 . "${0%/*}/service-lib.sh"
+if [ -e "$MODDIR/disable" ] || [ -e "$MODDIR/remove" ]; then
+    echo "XPush 已在管理器中停用或卸载，重启手机后生效"
+    exit 1
+fi
 if [ -e "$DATA/disable" ]; then
     echo "XPush 已停用（/data/adb/xpush/disable）"
     exit 1

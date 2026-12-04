@@ -249,6 +249,7 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
   <details class="card fold" id="runFold">
     <summary><h2>运行信息</h2><span id="chev1"></span></summary>
     <dl class="kv" id="runtime"></dl>
+    <button class="btn small ghost" id="copyDiag" type="button">复制诊断信息</button>
     <div class="sub-h">通知进程</div>
     <ul class="list" id="procList"></ul>
   </details>
@@ -375,7 +376,7 @@ function iconEl(name, size, cls) { const s = el('span', cls); s.innerHTML = svg(
 let cbSeq = 0;
 function exec(cmd, timeout = 30000) {
   return new Promise((resolve, reject) => {
-    if (typeof window.ksu?.exec !== 'function') { reject(new Error('请在 KernelSU 管理器中打开此页面')); return; }
+    if (typeof window.ksu?.exec !== 'function') { reject(new Error('请在支持模块网页的管理器中打开：KernelSU、APatch，Magisk 可用 KsuWebUIStandalone、MMRL 或 WebUI X')); return; }
     const key = 'xpcb' + (++cbSeq);
     const done = () => { clearTimeout(t); delete window[key]; };
     const t = setTimeout(() => { done(); reject(new Error('命令超时')); }, timeout);
@@ -555,6 +556,29 @@ function renderRecent(s) {
     li.append(avatar(r.to), m, e); list.append(li);
   }
 }
+function deviceText(d) {
+  if (!d) return '—';
+  const name = [d.manufacturer, d.model].filter(Boolean).join(' ');
+  return [name, d.release ? `Android ${d.release}` : '', d.kernel ? `内核 ${d.kernel}` : ''].filter(Boolean).join(' · ') || '—';
+}
+function rootText(r) {
+  if (!r) return '—';
+  const names = {kernelsu: 'KernelSU', apatch: 'APatch', magisk: 'Magisk', unknown: '未识别'};
+  return [names[r.kind] || r.kind || '—', r.version || ''].filter(Boolean).join(' ');
+}
+function radioText(r) {
+  if (!r || !Number.isFinite(r.events)) return '—';
+  const labels = r.labels && typeof r.labels === 'object' ? Object.entries(r.labels).map(([k, v]) => `${k}:${v}`).join(' ') : '';
+  const last = Number.isFinite(r.last_ms) ? `，最近 ${Math.round(r.last_ms / 1000)} 秒前` : '';
+  return `${r.events} 次，匹配 ${r.matched ?? 0} 次${last}${labels ? '；标签 ' + labels : ''}`;
+}
+async function diagnostics(s) {
+  const copy = JSON.parse(JSON.stringify(s || {}));
+  delete copy.server;
+  let module = '';
+  try { module = (await exec("sed -n 's/^version=//p' /data/adb/modules/xpush/module.prop")).trim(); } catch {}
+  return JSON.stringify({ module, webview: navigator.userAgent, status: copy }, null, 2);
+}
 function renderRuntime(s) {
   const kv = $('runtime'); kv.replaceChildren();
   const rows = [
@@ -564,6 +588,11 @@ function renderRuntime(s) {
     ['通知进程重启', Number.isFinite(s.notifier_restarts) ? `${s.notifier_restarts} 次` : '—'],
     ['唤醒定时器', s.alarm_clock === 'boottime_alarm' ? '可唤醒深睡' : s.alarm_clock === 'boottime' ? '不能唤醒深睡，已降级' : '—'],
     ['网卡活跃事件', s.uevent_active === true ? '已监听' : s.uevent_active === false ? '未监听' : '—'],
+    ['射频事件', radioText(s.radio)],
+    ['设备', deviceText(s.device)],
+    ['系统版本', s.device?.rom || '—'],
+    ['root 方案', rootText(s.root)],
+    ['SELinux', s.device?.selinux === 'enforcing' ? '强制' : s.device?.selinux === 'permissive' ? '宽容' : '—'],
     ['最近错误', s.last_error || '无']
   ];
   for (const [k, v] of rows) kv.append(el('dt', null, k), el('dd', null, v));
@@ -727,6 +756,7 @@ function renderCurl() {
   $('curl').textContent = `curl ${shellArg('https://' + host + '/api/send')}${pinArgs} \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d ${shellArg(JSON.stringify(body))}`;
 }
 for (const id of ['tTitle', 'tBody', 'tLink']) $(id).addEventListener('input', renderCurl);
+$('copyDiag').onclick = async () => { try { await navigator.clipboard.writeText(await diagnostics(status)); toast('已复制，可贴到 GitHub 设备兼容反馈里'); } catch { toast('复制失败'); } };
 $('copyCurl').onclick = async () => { try { await navigator.clipboard.writeText($('curl').textContent); toast('已复制'); } catch { toast('复制失败，请长按选择'); } };
 function showResult(kind, html) { const r = $('sendResult'); r.className = 'result ' + kind; r.innerHTML = html; r.hidden = false; }
 $('sendBtn').onclick = async () => {

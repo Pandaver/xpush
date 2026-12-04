@@ -3,12 +3,13 @@
 # `exec 9>` are close-on-exec, which breaks flock; re-exec with a busybox shell when started elsewhere.
 if [ -z "${XPUSH_ASH:-}" ]; then
     for bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
-        if [ -x "$bb" ]; then XPUSH_ASH=1 exec "$bb" sh "$0" "$@"; fi
+        if [ -x "$bb" ]; then ASH_STANDALONE=1 XPUSH_ASH=1 exec "$bb" sh "$0" "$@"; fi
     done
 fi
 . "${0%/*}/service-lib.sh"
 umask 077
-[ -d "$DATA" ] && [ ! -e "$DATA/disable" ] || exit 0
+# A module disabled or removed in the root manager stays installed until reboot.
+[ -d "$DATA" ] && [ ! -e "$DATA/disable" ] && [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ] || exit 0
 exec 9>"$DATA/service.lock" || exit 1
 flock -n 9 || exit 0
 child=

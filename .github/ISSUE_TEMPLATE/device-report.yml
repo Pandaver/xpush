@@ -1,0 +1,71 @@
+name: 设备兼容反馈
+description: 报告 XPush 在你的手机、系统或 root 方案上能否正常工作
+title: "[设备] "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。没有真机的品牌主要靠大家的反馈来适配，正常工作的结果同样有用。
+        诊断信息在手机上获取：模块网页 → 状态 → 运行信息 → 复制诊断信息。里面不含服务器地址和令牌。
+  - type: input
+    id: device
+    attributes:
+      label: 手机型号
+      placeholder: 例如：Pixel 8、一加 12、小米 14
+    validations:
+      required: true
+  - type: input
+    id: rom
+    attributes:
+      label: 系统和版本
+      placeholder: 例如：ColorOS 15、LineageOS 22、HyperOS 2
+    validations:
+      required: true
+  - type: input
+    id: root
+    attributes:
+      label: root 方案和版本
+      placeholder: 例如：KernelSU-Next 1.0.9、APatch 11107、Magisk 29.0
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: XPush 模块版本
+      placeholder: 例如：v0.4.0
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: 工作情况
+      options:
+        - 完全正常
+        - 能收到通知，但有问题
+        - 收不到通知
+        - 模块装不上或服务起不来
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 具体表现
+      options:
+        - label: 熄屏放置半小时以上，消息仍能在 10 秒内弹出
+        - label: 通知以目标应用的名义显示
+        - label: 状态栏小图标显示正常，不是实心色块
+        - label: 点击通知能打开目标应用
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断信息
+      description: 粘贴“复制诊断信息”的内容
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 问题描述
+      description: 出了什么问题、怎样复现。可以附上 /data/adb/xpush/xpushd.log 的相关片段，请先删掉里面的服务器地址。
