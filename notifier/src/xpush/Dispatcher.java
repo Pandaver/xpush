@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.Icon;
 import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.Process;
@@ -31,6 +32,7 @@ final class Dispatcher {
         final Context context;
         final long version, update;
         final Set<String> channels = new HashSet<>();
+        final SmallIcons smallIcons = new SmallIcons();
         Target(Context context, PackageInfo info) {
             this.context = context;
             version = info.getLongVersionCode();
@@ -143,7 +145,8 @@ final class Dispatcher {
         if (current == null) throw new Failure("temporary", "Channel disappeared");
         if (current.getImportance() == NotificationManager.IMPORTANCE_NONE)
             throw new Failure("channel_disabled", "Channel is disabled");
-        Notification n = presentation.build(target.context, r, id);
+        Icon icon = target.smallIcons.select(target.context, r, manager, service);
+        Notification n = presentation.build(target.context, r, id, icon);
         Hidden.call(Hidden.method(manager, "enqueueNotificationWithTag", S, S, S, I, Notification.class, I),
                 service, r.pkg, r.pkg, r.tag, r.id, n, r.user);
     }
