@@ -49,7 +49,7 @@ try {
             $entry = $archive.CreateEntry($name, 'Optimal')
             $stream = $entry.Open()
             try {
-                if ($name.EndsWith('.sh')) {
+                if ($name.EndsWith('.sh') -or $name.StartsWith('META-INF/')) {
                     $lf = [IO.File]::ReadAllText($files[$name]).Replace("`r`n", "`n").Replace("`r", "`n")
                     $bytes = $utf8.GetBytes($lf)
                     $stream.Write($bytes, 0, $bytes.Length)
@@ -62,13 +62,13 @@ try {
     } finally { $archive.Dispose() }
     $archive = [IO.Compression.ZipFile]::OpenRead($pending)
     try {
-        foreach ($required in 'module.prop','bin/xpushd','bin/service-wait','notifier.dex','service.sh','service-lib.sh','customize.sh','uninstall.sh','action.sh','config.example.toml','webroot/index.html') {
+        foreach ($required in 'module.prop','bin/xpushd','bin/service-wait','notifier.dex','service.sh','service-lib.sh','customize.sh','uninstall.sh','action.sh','config.example.toml','webroot/index.html','META-INF/com/google/android/update-binary','META-INF/com/google/android/updater-script') {
             $entry = $archive.GetEntry($required)
             if (-not $entry -or -not $entry.Length) { throw "Missing or empty: $required" }
         }
         foreach ($entry in $archive.Entries) {
             if ($entry.FullName -match '(^/|\\|(^|/)\.\.(/|$))') { throw "Invalid path: $($entry.FullName)" }
-            if ($entry.FullName.EndsWith('.sh')) {
+            if ($entry.FullName.EndsWith('.sh') -or $entry.FullName.StartsWith('META-INF/')) {
                 $reader = New-Object IO.StreamReader($entry.Open())
                 try { if ($reader.ReadToEnd().Contains("`r")) { throw "CR in $($entry.FullName)" } }
                 finally { $reader.Dispose() }
