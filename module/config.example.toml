@@ -1,4 +1,6 @@
 server = "wss://push.example.com/ws"
+# 直连自签证书时，安装包会自动写入服务器公钥指纹。
+# server_pin = "sha256//…"
 token = "<device token>"
 module_dir = "/data/adb/modules/xpush"
 allow_packages = []

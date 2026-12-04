@@ -15,10 +15,29 @@ use std::{
 };
 use tokio_tungstenite::tungstenite::http::Uri;
 
+fn deserialize_pin<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<[u8; 32]>, D::Error> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde::de::Error;
+
+    let invalid = || D::Error::custom("invalid server_pin");
+    let value = String::deserialize(de).map_err(|_| invalid())?;
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .strip_prefix("sha256//")
+        .and_then(|s| STANDARD.decode(s).ok())
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(Some)
+        .ok_or_else(invalid)
+}
+
 #[derive(Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub server: String,
+    #[serde(deserialize_with = "deserialize_pin")]
+    pub server_pin: Option<[u8; 32]>,
     pub token: String,
     pub module_dir: PathBuf,
     pub allow_packages: Vec<String>,
@@ -33,6 +52,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             server: String::new(),
+            server_pin: None,
             token: String::new(),
             module_dir: "/data/adb/modules/xpush".into(),
             allow_packages: vec![],
@@ -47,8 +67,15 @@ impl Default for Config {
 }
 impl Config {
     pub fn read(path: &Path) -> io::Result<Self> {
-        let c: Self = toml::from_str(&fs::read_to_string(path)?)
-            .map_err(|_| io::Error::other("invalid config.toml"))?;
+        let c: Self =
+            toml::from_str(&fs::read_to_string(path)?).map_err(|e: toml::de::Error| {
+                // TOML's full diagnostic can include the device token.
+                io::Error::other(if e.message() == "invalid server_pin" {
+                    "invalid server_pin"
+                } else {
+                    "invalid config.toml"
+                })
+            })?;
         let uri: Uri = c
             .server
             .parse()
@@ -176,6 +203,7 @@ pub struct Status {
     pub connected_since: Option<u64>,
     pub auth_failed: bool,
     pub server: String,
+    pub tls: &'static str,
     pub net_key: String,
     pub net_type: Option<&'static str>,
     pub iface: String,
@@ -214,6 +242,15 @@ fn status_networks<S: serde::Serializer>(
     map.end()
 }
 impl Status {
+    pub fn apply_config(&mut self, config: &Config) {
+        self.server.clone_from(&config.server);
+        self.tls = if config.server_pin.is_some() {
+            "pinned"
+        } else {
+            "ca"
+        };
+    }
+
     pub fn record(
         &mut self,
         seq: u64,
@@ -250,6 +287,7 @@ impl Status {
             connected_since: None,
             auth_failed: false,
             server,
+            tls: "ca",
             net_key: String::new(),
             net_type: None,
             iface: String::new(),

@@ -82,7 +82,7 @@ impl wakelock::Power for Rc<FakePower> {
         Ok(())
     }
 }
-struct FakeNet;
+pub(super) struct FakeNet;
 impl netmon::Identify for FakeNet {
     fn identify(&self, _: IpAddr) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
         Box::pin(async {
@@ -519,6 +519,7 @@ fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
         "connected_since",
         "auth_failed",
         "server",
+        "tls",
         "net_key",
         "iface",
         "t_current",

@@ -20,7 +20,6 @@ use std::{
     os::fd::AsRawFd,
     process::Stdio,
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -39,6 +38,9 @@ use tokio_tungstenite::{
     },
     Connector, MaybeTlsStream, WebSocketStream,
 };
+#[cfg(test)]
+mod tests;
+
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 #[derive(Debug)]
 struct AuthDenied(u16);
@@ -78,7 +80,10 @@ pub fn resolver(host: &str, port: u16) -> io::Result<()> {
     Ok(())
 }
 async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
@@ -104,13 +109,6 @@ async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         return Err(io::Error::other("DNS returned no addresses"));
     }
     Ok(addrs)
-}
-fn tls() -> Connector {
-    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Connector::Rustls(Arc::new(config))
 }
 fn sockopts(tcp: &TcpStream) -> io::Result<()> {
     tcp.set_nodelay(true)?;
@@ -249,7 +247,7 @@ impl Engine {
         Ok(())
     }
     pub async fn run(mut self) -> io::Result<()> {
-        let connector = tls();
+        let connector = crate::tls::connector(self.config.server_pin);
         let mut hb = Heartbeat::new(self.store.saved.borrow().nets.clone(), self.config.limits());
         let mut backoff = Backoff::default();
         let mut network = NetworkInfo::default();

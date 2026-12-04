@@ -279,6 +279,7 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
   <article class="card">
     <div class="card-h"><h2>服务器</h2></div>
     <label class="field first"><span>地址</span><input class="input" id="cServer" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="wss://push.example.com/ws"></label>
+    <label class="field"><span>服务器公钥指纹 <em>选填</em></span><input class="input" id="cPin" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="sha256//…"><div class="hint">自签证书时填写，留空表示按公共证书校验。</div></label>
     <label class="field"><span>设备令牌</span><div class="pw"><input class="input" id="cToken" type="password" autocapitalize="off" autocomplete="off" spellcheck="false"><button type="button" id="cEye" aria-label="显示令牌"></button></div><div class="hint">只保存在本机 /data/adb/xpush/config.toml</div></label>
   </article>
   <article class="card">
@@ -558,6 +559,7 @@ function renderRuntime(s) {
   const kv = $('runtime'); kv.replaceChildren();
   const rows = [
     ['进程', s.pid ? `PID ${s.pid}` : '—'], ['启动于', s.started_at ? clock(s.started_at, true) : '—'],
+    ['证书校验', s.tls === 'pinned' ? '固定服务器公钥' : s.tls === 'ca' ? '公共证书（CA）' : '—'],
     ['重连', Number.isFinite(s.reconnects) ? `${s.reconnects} 次` : '—'], ['心跳无回应', Number.isFinite(s.pong_timeouts) ? `${s.pong_timeouts} 次` : '—'],
     ['通知进程重启', Number.isFinite(s.notifier_restarts) ? `${s.notifier_restarts} 次` : '—'],
     ['唤醒定时器', s.alarm_clock === 'boottime_alarm' ? '可唤醒深睡' : s.alarm_clock === 'boottime' ? '不能唤醒深睡（降级）' : '—'],
@@ -715,10 +717,14 @@ function initSend() {
   renderRecentApps(); renderCurl();
 }
 $('appField').onclick = () => openPicker('以哪个应用的名义', p => { setTarget(p); renderRecentApps(); });
-function serverHttp() { try { const u = new URL((status && status.server) || 'wss://push.example.com/ws'); return `${u.protocol === 'ws:' ? 'http' : 'https'}://${u.host}`; } catch { return 'https://push.example.com'; } }
+function shellArg(value) { return "'" + value.replace(/'/g, "'\\''") + "'"; }
 function renderCurl() {
+  if (!cfgLoaded) { $('curl').textContent = '读取服务器配置后显示示例'; return; }
+  let host;
+  try { host = new URL(cfgBase.server).host; } catch { $('curl').textContent = '请先配置服务器地址'; return; }
+  const pinArgs = cfgBase.server_pin ? ' -k --pinnedpubkey ' + shellArg(cfgBase.server_pin) : '';
   const body = {to: target || 'tv.danmaku.bili', title: $('tTitle').value || '标题', body: $('tBody').value || undefined, link: $('tLink').value || undefined};
-  $('curl').textContent = `curl ${serverHttp()}/api/send \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify(body).replace(/'/g, "'\\''")}'`;
+  $('curl').textContent = `curl ${shellArg('https://' + host + '/api/send')}${pinArgs} \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d ${shellArg(JSON.stringify(body))}`;
 }
 for (const id of ['tTitle', 'tBody', 'tLink']) $(id).addEventListener('input', renderCurl);
 $('copyCurl').onclick = async () => { try { await navigator.clipboard.writeText($('curl').textContent); toast('已复制'); } catch { toast('复制失败，请长按选择'); } };
@@ -741,7 +747,7 @@ $('sendBtn').onclick = async () => {
 };
 
 /* ---------- config ---------- */
-const KNOWN = ['server', 'token', 'module_dir', 'allow_packages', 'log_level', 'hb_initial', 'hb_min', 'hb_step', 'hb_max_mobile', 'hb_max_wifi'];
+const KNOWN = ['server', 'token', 'server_pin', 'module_dir', 'allow_packages', 'log_level', 'hb_initial', 'hb_min', 'hb_step', 'hb_max_mobile', 'hb_max_wifi'];
 const HB = ['hb_initial', 'hb_min', 'hb_step', 'hb_max_mobile', 'hb_max_wifi'];
 let cfgLoaded = false, cfgBase = null, cfgExtra = [], allow = [], logLevel = 'info';
 function parseValue(v) {
@@ -764,13 +770,14 @@ function parseToml(text) {
   return {cfg, extra};
 }
 function currentCfg() {
-  const c = {server: $('cServer').value.trim(), token: $('cToken').value.trim(), allow_packages: [...allow], log_level: logLevel};
+  const c = {server: $('cServer').value.trim(), token: $('cToken').value.trim(), server_pin: $('cPin').value.trim(), allow_packages: [...allow], log_level: logLevel};
   if (cfgBase?.module_dir) c.module_dir = cfgBase.module_dir;
   for (const k of HB) { const v = $('c_' + k).value.trim(); if (v !== '') c[k] = Number(v); }
   return c;
 }
 function buildToml(c) {
   const L = ['# XPush 配置（由 WebUI 保存）', `server = ${JSON.stringify(c.server)}`, `token = ${JSON.stringify(c.token)}`];
+  if (c.server_pin) L.push(`server_pin = ${JSON.stringify(c.server_pin)}`);
   if (c.module_dir) L.push(`module_dir = ${JSON.stringify(c.module_dir)}`);
   L.push(`allow_packages = ${JSON.stringify(c.allow_packages)}`, `log_level = ${JSON.stringify(c.log_level)}`);
   for (const k of HB) if (Number.isFinite(c[k])) L.push(`${k} = ${Math.round(c[k])}`);
@@ -778,6 +785,7 @@ function buildToml(c) {
 }
 function fillForm(c) {
   $('cServer').value = c.server || ''; $('cToken').value = c.token || '';
+  $('cPin').value = c.server_pin || '';
   allow = Array.isArray(c.allow_packages) ? c.allow_packages.filter(p => typeof p === 'string') : [];
   logLevel = c.log_level || 'info';
   for (const k of HB) $('c_' + k).value = Number.isFinite(c[k]) ? c[k] : '';
@@ -797,20 +805,21 @@ function renderLogLevel() { for (const b of $('cLog').children) b.setAttribute('
 for (const b of $('cLog').children) b.onclick = () => { logLevel = b.dataset.v; renderLogLevel(); checkDirty(); };
 $('cAdd').onclick = () => openPicker('添加允许的应用', p => { if (!allow.includes(p)) allow.push(p); renderAllow(); checkDirty(); });
 function checkDirty() { $('saveBar').hidden = !cfgLoaded || JSON.stringify(currentCfg()) === JSON.stringify(cfgBaseNorm()); }
-function cfgBaseNorm() { const c = {server: cfgBase.server || '', token: cfgBase.token || '', allow_packages: Array.isArray(cfgBase.allow_packages) ? cfgBase.allow_packages : [], log_level: cfgBase.log_level || 'info'}; if (cfgBase.module_dir) c.module_dir = cfgBase.module_dir; for (const k of HB) if (Number.isFinite(cfgBase[k])) c[k] = cfgBase[k]; return c; }
-for (const id of ['cServer', 'cToken', ...HB.map(k => 'c_' + k)]) $(id).addEventListener('input', checkDirty);
+function cfgBaseNorm() { const c = {server: cfgBase.server || '', token: cfgBase.token || '', server_pin: cfgBase.server_pin || '', allow_packages: Array.isArray(cfgBase.allow_packages) ? cfgBase.allow_packages : [], log_level: cfgBase.log_level || 'info'}; if (cfgBase.module_dir) c.module_dir = cfgBase.module_dir; for (const k of HB) if (Number.isFinite(cfgBase[k])) c[k] = cfgBase[k]; return c; }
+for (const id of ['cServer', 'cToken', 'cPin', ...HB.map(k => 'c_' + k)]) $(id).addEventListener('input', checkDirty);
 async function loadConfig() {
   $('cfgErr').hidden = true;
   try {
     const {cfg, extra} = parseToml(unb64(await exec(`base64 ${DATA}/config.toml`)));
-    cfgBase = cfg; cfgExtra = extra; cfgLoaded = true; fillForm(cfg);
+    cfgBase = cfg; cfgExtra = extra; cfgLoaded = true; fillForm(cfg); renderCurl();
   } catch (e) { $('cfgErr').textContent = '读取配置失败：' + e.message; $('cfgErr').hidden = false; }
 }
 async function writeConfig(text) {
   await exec(`umask 077; t=$(mktemp ${DATA}/.cfg.XXXXXX) || exit 1; printf %s '${b64(text)}' | base64 -d > "$t" && chmod 600 "$t" && mv -f "$t" ${DATA}/config.toml || { rm -f "$t"; exit 1; }`);
 }
 function validate(c) {
-  if (!/^wss?:\/\/[^\s/]+/.test(c.server)) return '服务器地址应以 wss:// 开头';
+  if (!/^wss:\/\/[^\s/]+/.test(c.server)) return '服务器地址应以 wss:// 开头';
+  if (c.server_pin && !/^sha256\/\/[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(c.server_pin)) return '服务器公钥指纹格式不正确';
   if (!c.token) return '设备令牌不能为空';
   for (const k of HB) if (k in c && !(Number.isInteger(c[k]) && c[k] > 0)) return '心跳参数必须是正整数';
   return null;
@@ -823,7 +832,7 @@ async function restartService(msg) {
 $('cSave').onclick = async () => {
   const c = currentCfg(), bad = validate(c); if (bad) { toast(bad); return; }
   $('cSave').disabled = true;
-  try { await writeConfig(buildToml(c)); cfgBase = c; checkDirty(); await restartService('已保存，服务已重启'); }
+  try { await writeConfig(buildToml(c)); cfgBase = c; checkDirty(); renderCurl(); await restartService('已保存，服务已重启'); }
   catch (e) { toast('保存失败：' + e.message); } finally { $('cSave').disabled = false; }
 };
 $('cReset').onclick = () => fillForm(cfgBase);
