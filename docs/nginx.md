@@ -1,22 +1,16 @@
-# nginx 反代配置（push.example.com）
+# nginx 反代配置（push.example.com，宝塔）
 
-容器只监听 `127.0.0.1:18900`。TLS 在 nginx 终结。
+容器只监听 `127.0.0.1:18900`，TLS 在 nginx 终结。
+
+在宝塔里新建站点 `push.example.com`、申请证书后，把下面两段加进站点配置（`server { … }` 内）：
 
 ```nginx
-server {
-    listen 443 ssl;
-    http2 off;                 # WebSocket 走 HTTP/1.1
-    server_name push.example.com;
-
-    ssl_certificate     /path/to/fullchain.pem;
-    ssl_certificate_key /path/to/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    # 重连时复用 TLS 会话，少一个往返、少一次握手计算
+    # TLS 会话复用：手机重连时少一次完整握手
     ssl_session_cache   shared:xpush:10m;
     ssl_session_timeout 1d;
     ssl_session_tickets on;
 
-    # 手机长连接：超时必须远大于心跳间隔（最长 60 分钟），否则 nginx 会主动断开空闲连接，
+    # 手机长连接：超时必须远大于最长心跳间隔（60 分钟），否则 nginx 会断开空闲连接，
     # 手机只能频繁心跳，耗电成倍增加
     location = /ws {
         proxy_pass http://127.0.0.1:18900;
@@ -38,9 +32,10 @@ server {
     }
 
     location = /healthz { proxy_pass http://127.0.0.1:18900; }
-}
 ```
 
-检查要点：
-- 不要在 `/ws` 上开 `proxy_buffering`，不要有任何会主动发包的保活配置。
-- 如果前面还有 CDN，CDN 的 WebSocket 空闲超时同样必须 ≥ 60 分钟（多数 CDN 做不到，建议不用 CDN）。
+注意：
+- 如果 `ssl_session_cache` 在 http 块里已有同名配置会冲突，删掉这里那一行即可。
+- 宝塔的“反向代理”功能生成的配置默认 `proxy_read_timeout` 较短，不要用它，按上面手写。
+- 不要给这个站点套 CDN（多数 CDN 的 WebSocket 空闲超时远小于 60 分钟）。
+- 配好后可以这样验证连通（应返回 401）：`curl -i https://push.example.com/ws`

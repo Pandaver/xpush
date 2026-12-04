@@ -1,185 +1,226 @@
-# XPush 设计文档（v1）
+# XPush 设计文档（v1.1）
 
 > 目标：自建推送。手机上不装任何 App，只装一个 KernelSU 模块；服务器发来的消息以**目标应用的名义**显示为系统通知，点击按 scheme **直接**打开目标应用。
-> **第一优先级是耗电低**，其次是延迟低（目标：服务器收到消息后数秒内弹出通知）。
+> **第一优先级是耗电低**，其次是延迟低（服务器收到后数秒内弹出）。
 
 ## 0. 已验证的事实（2026-12-04，小米 14 / HyperOS 3.0 / Android 16 / KernelSU-Next）
 
 | 事项 | 结论 |
 |---|---|
-| root 进程在 Doze 下联网 | 可以。`force-idle` 后 uid 0 能连服务器，app uid 被断网 |
+| root 进程在 Doze 下联网 | 可以。`force-idle` 后 uid 0 能连服务器（按 IP），app uid 被断网 |
 | root（app_process）以其他包名发通知 | 可以。`enqueueNotificationWithTag(pkg=目标, opPkg="android")`，记录在目标 uid 下，重要性 HIGH，HyperOS 未折叠 |
-| 点击跳转 | `PendingIntent.getActivity(目标包的 Context, ACTION_VIEW + scheme + setPackage)`，creatorPkg=目标包、creatorUid=0，点击直接打开目标页面（已实测 bilibili://video/170001） |
-| 目标应用无 POST_NOTIFICATIONS 权限 | 通知被系统静默丢弃（知乎实测） |
-| app_process 中用 Paint 画文字 | 崩溃（Typeface 未初始化）。图标只用 `BitmapFactory` 解码 PNG 或直接写像素 |
-| 射频活跃事件 | netd 为蜂窝接口装了 `IDLETIMER --timeout 10 --send_nl_msg`，内核发 `SUBSYSTEM=xt_idletimer STATE=active/inactive` 的 uevent；待机下的触发频率待测 |
-| 手机→服务器 RTT | 联通 5G 约 210–257 ms（ICMP 被屏蔽） |
+| 点击跳转 | `PendingIntent.getActivity(目标包 Context, ACTION_VIEW + scheme + setPackage)`：creatorPkg=目标包、creatorUid=0，点击直接打开目标页面（实测 bilibili://video/170001） |
+| 目标应用无 POST_NOTIFICATIONS | 通知被系统静默丢弃（知乎实测）→ 发之前必须先检查 |
+| app_process 里用 Paint 画文字 | 崩溃（Typeface 未初始化）。图标只用 `BitmapFactory` 解码或直接写像素 |
+| 射频活跃事件 | netd 给蜂窝接口装了 `IDLETIMER --timeout 10 --label <netId> --send_nl_msg`；内核发 `SUBSYSTEM=xt_idletimer`、`STATE=active/inactive`、`INTERFACE=<label>` 的 uevent。待机下的频率待实测 |
+| 手机→服务器 RTT | 联通 5G 约 210–257 ms |
 
 
 ## 1. 总体结构
 
 ```
-服务器（Docker，push.example.com，nginx 反代 TLS）
-  ├─ POST /api/send        发消息（API token）
-  ├─ PUT  /api/icons/{name} 上传图标（API token）
-  ├─ GET  /ws              手机长连接（设备 token），WebSocket
-  └─ SQLite                未确认消息、图标、统计
-            │  一条 wss 长连接（手机主动心跳，服务器从不主动发包）
+服务器（Docker，push.example.com，宝塔 nginx 反代 TLS）
+  ├─ POST /api/send、/api/cancel、PUT /api/icons/{name} …（API token）
+  ├─ GET  /ws  手机长连接（设备 token）
+  └─ SQLite
+            │  一条 wss 长连接：手机主动心跳，服务器除应答和下发消息外从不发包
             ▼
 手机：KernelSU 模块 xpush（无 APK）
-  ├─ xpushd     Rust 原生守护进程（root）：连接、心跳、收消息、确认、统计
-  ├─ notifier   Java dex，xpushd 用 app_process 拉起并常驻：以目标包名发通知
-  ├─ service.sh 开机启动 + 崩溃重启
-  └─ webroot/   KernelSU WebUI：状态、配置、测试通知
+  ├─ xpushd     Rust 原生守护进程（root）：连接、心跳、收消息、确认、控制接口
+  ├─ notifier   Java dex，由 xpushd 用 app_process 拉起并常驻：以目标包名发通知
+  ├─ service.sh 开机（等用户解锁后）启动 + 崩溃重启
+  └─ webroot/   KernelSU WebUI
 ```
 
 ## 2. 服务器（`server/`）
 
-- Go，单二进制，`CGO_ENABLED=0`；WebSocket 用 `github.com/coder/websocket`；SQLite 用 `modernc.org/sqlite`（纯 Go）。
-- Docker 多阶段构建，目标 `linux/arm64`（服务器是 Oracle A1 aarch64），`docker compose up -d --build` 部署；容器监听 8080，compose 只发布到 `127.0.0.1:18900`；数据卷 `./data:/data`。
-- 配置 `/data/config.toml`（不进仓库，仓库只放 `config.example.toml`）：
+- Go，`CGO_ENABLED=0`；`github.com/coder/websocket`（关闭压缩）；`modernc.org/sqlite`。
+- Docker 多阶段构建，目标 `linux/arm64`，在服务器本机 `docker compose up -d --build`；容器 8080，只发布到 `127.0.0.1:18900`；数据卷 `./data:/data`。
+- 配置 `/data/config.toml`（仓库只放 `config.example.toml`）：
   ```toml
   listen = ":8080"
-  api_tokens = ["<随机 32 字节 hex>"]
+  rate_limit_per_min = 120          # 每个 api token
+  queue_limit = 1000                # 每台设备未确认消息上限，超出丢最旧的并记日志
+  [[api_tokens]]
+  name = "default"
+  token = "<随机 32 字节 hex>"
   [[devices]]
   id = "mi14"
   token = "<随机 32 字节 hex>"
   ```
-- nginx 由用户配置，要求见 `docs/nginx.md`（`/ws` 的 `proxy_read_timeout` 必须 ≥ 3600s）。
+- 数据库首次初始化时生成 `epoch`（随机 UUID），存在 meta 表；库重建后 epoch 改变，客户端据此重置 ack（见 §2.2）。
+- 所有 `/api/*` 都要 `Authorization: Bearer <api_token>`（`crypto/subtle` 常量时间比较，**不接受** URL 参数传 token），只有 `/healthz` 免鉴权。
 
-### 2.1 发送 API
+### 2.1 HTTP API
 
-`POST /api/send`，`Authorization: Bearer <api_token>`，JSON：
+`POST /api/send`（JSON 或 form）：
 
-| 字段 | 必填 | 说明 |
+| 字段 | 必填 | 说明 / 限制 |
 |---|---|---|
-| `to` | 是 | 目标应用包名，通知以它的名义显示 |
-| `title` | 是 | 标题 |
-| `body` | 否 | 正文（展开后显示全文，BigTextStyle） |
-| `link` | 否 | 点击打开的 URI（scheme 或 https）。不填或目标包无法处理时打开目标应用首页 |
-| `icon` | 否 | 大图标名（先用 `/api/icons` 上传） |
-| `small_icon` | 否 | 状态栏小图标名（只取透明通道）。不填用内置默认图标 |
-| `channel` | 否 | 通知渠道名，默认 `推送`；同一应用下按名字建渠道 |
-| `importance` | 否 | `high`（默认，弹出+声音）/`default`/`low`，仅在首次建渠道时生效 |
-| `collapse_id` | 否 | 相同值的新通知替换旧通知 |
-| `priority` | 否 | `high`（默认，立即下发）/`normal`（等手机下一次心跳时随回包下发，省电但最多晚一个心跳间隔） |
-| `ttl` | 否 | 秒，默认 604800（7 天）；过期未送达则丢弃 |
+| `to` | 是 | 目标包名（`^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$`） |
+| `title` | 是 | ≤ 256 字符 |
+| `body` | 否 | ≤ 4096 字符；有则用 BigTextStyle |
+| `link` | 否 | ≤ 2048 字符。点击打开的 URI；不填、不安全或目标包处理不了时打开目标应用首页 |
+| `icon` / `small_icon` | 否 | 图标名（须已上传）。小图标只取透明通道；不填用内置默认 |
+| `channel` | 否 | 渠道名，默认 `推送`，≤ 40 字符 |
+| `importance` | 否 | `high`（默认）/`default`/`low`，仅首次建渠道时生效 |
+| `collapse_id` | 否 | ≤ 64 字符。相同值的新通知替换旧通知；服务器队列里同 (device, to, collapse_id) 未送达的旧消息直接删除 |
+| `user_id` | 否 | Android 用户 id，默认 0（小米应用双开是 999） |
+| `ttl` | 否 | 秒，默认 604800；过期未送达则丢弃 |
 | `device` | 否 | 设备 id；不填发给所有设备 |
 
-返回 `{"id":"<uuid>","seq":<int>}`。为方便脚本，也接受 `application/x-www-form-urlencoded` 同名字段。
+返回 `{"id":"<uuid>","seqs":{"mi14":12}}`。
 
-其他：`PUT /api/icons/{name}`（body 为 PNG，≤ 64 KiB，存 sha256）、`GET /api/devices`（在线状态、最后心跳、待送达数）、`GET /api/stats`（送达延迟等）、`GET /healthz`。
+- `POST /api/cancel`：`{to, collapse_id, user_id?, device?}`，作为一条 `op=cancel` 的消息进入同一队列，手机端撤回对应通知。
+- `PUT /api/icons/{name}`：name 匹配 `^[a-zA-Z0-9._-]{1,64}$`；body 为 PNG，≤ 64 KiB，解析 PNG 头宽高 ≤ 512×512；存 sha256。
+- `GET /api/devices`：在线、connected_since、最后心跳时间、最近 24h 心跳次数与平均间隔、待送达数。
+- `GET /api/stats`：最近 24h 送达延迟（ack 时间 − 入库时间）p50/p95/max、发送数、送达数、手机端报告的失败原因计数。
+- `GET /healthz`。
+- 已确认的消息立即删除正文（只在统计表留 seq、时间、结果）。每小时清理过期消息和 7 天前的统计。
 
 ### 2.2 WebSocket 协议（`GET /ws`，`Authorization: Bearer <device_token>`）
 
-全部是 JSON 文本帧，字段尽量短。**服务器除了 `msg` 和对客户端请求的应答，绝不主动发任何帧（包括 WebSocket ping）。**
+JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答客户端请求；绝不主动发 ping 或保活帧。**
 
 | 方向 | 帧 | 说明 |
 |---|---|---|
-| C→S | `{"t":"hello","v":1,"ack":N}` | 连上后第一帧。`ack` = 客户端已处理的最大 seq，服务器据此删除 ≤N 的消息，然后按 seq 升序补发全部未确认消息 |
-| S→C | `{"t":"msg","seq":N,"ts":<ms>,"m":{发送 API 的字段，icon/small_icon 附带 sha256}}` | 每台设备独立的递增 seq |
-| C→S | `{"t":"ack","seq":N}` | 累计确认：≤N 全部完成 |
-| C→S | `{"t":"p"}` | 心跳 |
-| S→C | `{"t":"P"}` | 心跳回应；同时把该设备积压的 `priority=normal` 消息随后发出 |
-| C→S | `{"t":"icon","name":"x"}` | 请求图标 |
-| S→C | `{"t":"icon","name":"x","sha":"…","png":"<base64>"}` | 图标数据 |
+| C→S | `{"t":"hello","v":1,"epoch":"<上次记住的，可空>","ack":N}` | 连上后第一帧 |
+| S→C | `{"t":"hello_ok","epoch":"<当前>"}` | 必回。若客户端 epoch 非空且与当前不同，服务器忽略这次的 ack；客户端收到不同的 epoch 时把本地 ack 置 0 并记住新 epoch |
+| S→C | `{"t":"msg","seq":N,"ts":<ms>,"m":{…}}` | `m`：`op`（`post`/`cancel`）、`to`、`title`、`body`、`link`、`channel`、`importance`、`collapse_id`、`user_id`、`icon_sha`、`small_icon_sha`。hello_ok 之后按 seq 升序补发全部未确认消息，之后新消息立即下发 |
+| C→S | `{"t":"ack","seq":N,"err":"<可选>"}` | 累计确认 ≤N；`err` 只说明 seq N 的处理结果（如 `notifications_disabled`），记入统计 |
+| C→S | `{"t":"p"}` / S→C `{"t":"P"}` | 心跳 / 回应 |
+| C→S | `{"t":"icon","sha":"<64hex>"}` | 请求图标 |
+| S→C | `{"t":"icon","sha":"…","png":"<base64>"}` 或 `{"t":"icon","sha":"…","err":"not_found"}` | 图标应答 |
 
-- 同一设备新连接到来时关闭旧连接。
-- 服务器读超时 = 2 小时（只用来清理死连接，不能靠它保活）。
-- `ack` 到达时记录送达延迟（ack 时间 − 入库时间），供 `/api/stats`。
+- 每台设备独立递增 seq；同一设备新连接到来时关闭旧连接（活跃连接表按连接 id 比较后再删除，避免旧连接退出时误删新连接）。
+- 读超时 2 小时（只清理死连接）；写超时 10 s，失败即关连接，消息留在库里。
+- 收到 ack 时记录送达延迟。
 
 ## 3. 手机守护进程 xpushd（`daemon/`）
 
-- Rust，目标 `aarch64-linux-android`（minSdk 34），用 NDK 在 Docker 里交叉编译（`tools/android-build/`）。release + LTO + strip。
-- 运行时：tokio `current_thread`；TLS：rustls + webpki-roots，客户端会话缓存（TLS 1.3 恢复，重连省一个往返）；WebSocket：tokio-tungstenite。
-- DNS 走 bionic `getaddrinfo`（经 netd，支持私人 DNS）。
+- Rust，`aarch64-linux-android`（minSdk 34），NDK 交叉编译（`tools/android-build/`）。tokio `current_thread`；rustls + webpki-roots（TLS 1.3，会话缓存用于快速重连）；tokio-tungstenite。DNS 走 bionic `getaddrinfo`（netd）。
+- 单实例：`flock(/data/adb/xpush/xpushd.lock)`。
+- socket 选项：`TCP_NODELAY`、`TCP_USER_TIMEOUT=20000`，不开 `SO_KEEPALIVE`。
 
 ### 3.1 时间与唤醒（耗电关键）
 
-- **所有“空闲多久”的计算一律用 `CLOCK_BOOTTIME`**（含深睡时间）。tokio 的 `Instant`/`sleep` 用 MONOTONIC，深睡时不走，**不能**用于心跳和退避这类长定时。
-- 长定时（兜底心跳、重连退避）用 `timerfd_create(CLOCK_BOOTTIME_ALARM)` 注册到 tokio（`AsyncFd`），能把手机从深睡唤醒。
-- 短等待（等 pong 10 s、等图标 5 s）可以用 tokio 定时器，但期间必须持有 wakelock。
-- wakelock：写 `/sys/power/wake_lock`（`xpushd <超时纳秒>`，带超时防泄漏），用完写 `/sys/power/wake_unlock`。以下时刻持有：发心跳到收到 pong；收到消息到通知发出并 ack 完成；重连过程中。
-- 空闲时进程必须完全阻塞，没有任何周期性定时器。
+- 所有空闲时长、T、退避都用 `CLOCK_BOOTTIME`。tokio 的 `Instant`/`sleep` 是 MONOTONIC，深睡不走，**禁止**用于超过 30 s 的定时。
+- 长定时（兜底心跳、重连退避、失败重试）用一个 `timerfd_create(CLOCK_BOOTTIME_ALARM)`（失败则退回 `CLOCK_BOOTTIME` 并告警），注册到 tokio（`AsyncFd`）。任何时刻最多一个长定时生效。
+- 短等待（pong 10 s、图标 5 s、notifier 10 s、连接各步骤）用 tokio 定时器，期间持有 wakelock。
+- wakelock：进程内引用计数的 guard；计数 0→1 时写 `/sys/power/wake_lock`（`xpushd <30 s 超时纳秒>`），1→0 时写 `wake_unlock`。
+- **唤醒交接线程**：一个独立线程，用自己的 epoll（`EPOLLIN|EPOLLET|EPOLLWAKEUP`）监视 WS socket 和 timerfd；有事件时写一个 5 s 自动过期的 `xpushd_rx` wakelock 后继续 `epoll_wait`。这样内核唤醒到 tokio 处理之间不会重新入睡。
+- 空闲时进程完全阻塞，除一个兜底 timerfd 外没有任何定时器。
 
-### 3.2 心跳
+### 3.2 网络识别
 
-- 每个网络一个安全间隔 T，网络键 = 连接所用接口的类型（`rmnet*`/`ccmni*`→mobile，`wlan*`→wifi）+ 默认网关（读 `/proc/net/route`）。学到的 T 持久化到 `/data/adb/xpush/state.json`。
-- 自适应：初始 T=240 s；同一 T 连续 3 次“空闲满 T 后心跳成功”则 T += 120 s（上限 mobile 1680 s、wifi 3600 s）；空闲后心跳 10 s 内没收到 pong（或连接已断）视为 NAT 超时：T 退回上一个成功值，并在该网络上锁定 24 小时不再试探。
-- **搭车**：监听 `NETLINK_KOBJECT_UEVENT`，收到 `SUBSYSTEM=xt_idletimer` 且 `STATE=active` 时，如果本连接已空闲 ≥ 0.5·T，立刻发心跳（先拿 wakelock）。
-- **兜底**：`CLOCK_BOOTTIME_ALARM` 定时器设在 `最后一次收发 + 0.9·T`；连接上任何收发都把它往后推。
-- 统计区分 `ping_piggyback` / `ping_backstop`，用来衡量搭车效果。
+- 当前接口：连接建立后由 socket 本地地址经 `NETLINK_ROUTE`（RTM_GETADDR）找到接口名。类型：`rmnet*`/`ccmni*`→mobile，`wlan*`→wifi，其他→other（如 `tun*`）。
+- 网络键：mobile → `mobile`；wifi → `wifi:<默认网关 MAC>`（网关从该接口的路由表取，Android 接口路由表 id = ifindex + 1000，MAC 从邻居表取；取不到就用 `wifi`）；other → 接口名。
+- idletimer 标签是 netId。netId→接口：读 ip rule（RTM_GETRULE），找 fwmark 低 16 位 = netId 的规则对应的路由表，表 id − 1000 = ifindex。映射失败时：连接在 mobile 上则接受所有标签的事件，在 wifi 上则忽略蜂窝标签。
 
-### 3.3 连接与重连
+### 3.3 心跳（每个网络键一套状态，持久化）
 
-- 断线后：立即重试一次；失败则退避 5 s、15 s、60 s、5 min、15 min（封顶），退避用 BOOTTIME_ALARM。
-- 以下事件提前重试（限速：两次尝试间隔 ≥ 5 s）：射频 active uevent；`NETLINK_ROUTE` 的地址/默认路由变化。
-- 地址变化导致当前连接的本地地址消失时，主动关闭并重连，不等超时。
-- 连上后发 `hello`（带本地已处理的最大 seq，持久化在 state.json）。
+参数：初始 T=240 s，下限 60 s，步长 120 s，上限 mobile 1680 s / wifi 3600 s / other 600 s。
 
-### 3.4 收到消息
+- **兜底**：长定时设在 `最后一次收发 + T`。任何收发都推迟它。
+- **搭车**：收到本连接所在接口的 `xt_idletimer STATE=active`，且空闲 ≥ max(60 s, 0.5·T) → 立刻发心跳。同一秒内的多个事件只处理一次。
+- **成功的定义**：心跳发出后 10 s 内收到 P。
+- **向上试探**：在同一 T 上连续 3 次“兜底心跳成功”且未锁定 → 下一次兜底改设在 `T+步长`（试探）；试探成功则 T 增加一个步长，计数清零；试探失败则 T 不变、该网络锁定试探 24 h。
+- **向下调整**：非试探的兜底心跳失败后立刻重连；若重连 15 s 内成功（说明网络正常，大概率是 NAT 超时）记一次“超时证据”，连续 2 次证据 → T = max(下限, T−步长) 并锁定试探 24 h。重连失败的不算证据（是网络问题）。
+- 统计区分 `ping_piggyback`、`ping_backstop`、`ping_probe`。
 
-1. 拿 wakelock。
-2. 图标：按 `sha256` 查缓存 `/data/adb/xpush/icons/<sha>.png`，没有则通过 WS 请求（等 5 s，超时就不带图标发）。
-3. 交给 notifier（见 §4），等结果（10 s 超时）。
-4. 无论成功还是确定性失败（如目标应用不存在、无通知权限）都 `ack`，失败写日志和统计；notifier 崩溃/超时则重启它并重试一次。
-5. 释放 wakelock。延迟（`now - ts`）记入统计。
+### 3.4 连接与重连
 
-### 3.5 notifier 进程管理
+- 连接各步骤超时：DNS 5 s、TCP 5 s、TLS+WS 握手 10 s，整体 ≤ 20 s，全程持 wakelock。
+- 失败退避：5 s、15 s、60 s、300 s、900 s（封顶），用长定时。
+- 默认网络/地址变化（`NETLINK_ROUTE`）：立即重试并把退避复位；若当前连接的本地地址已消失，先主动关闭。
+- 射频 active 事件也可触发提前重试，但仅当连续失败 < 3 次；之后只靠退避和网络变化。两次尝试间隔 ≥ 5 s。
+- 握手返回 401/403：停止自动重连，status 显示 `auth_failed`，直到重启或重新加载配置。
+- 连上后发 hello（带 epoch 和本地 ack），等 hello_ok（10 s）。
 
-- 启动时拉起：`CLASSPATH=<模块目录>/notifier.dex app_process /system/bin xpush.Notifier`，stdin/stdout 管道，常驻。
-- 退出后自动重启（退避，防止崩溃循环）。xpushd 和 notifier 的 `oom_score_adj` 都设 -1000。
+### 3.5 收到消息
 
-### 3.6 文件与配置
+1. 持 wakelock。`seq ≤ 本地 ack` → 直接 ack，不弹通知（去重）。按 seq 顺序逐条处理。
+2. `allow_packages` 非空且 `to` 不在其中 → ack `err=not_allowed`。
+3. 图标：校验 sha 为 64 位 hex；查缓存 `/data/adb/xpush/icons/<sha>.png`，没有则 WS 请求（5 s 超时，超时就不带图标发），下载后校验 sha256。缓存 LRU：≤ 200 个文件且 ≤ 10 MiB。
+4. 交给 notifier（10 s 超时）。同一目标包相邻两次发送间隔 ≥ 200 ms（补发时避开系统限流）。
+5. 结果：成功或确定性失败（`no_package`、`notifications_disabled`、`channel_disabled`、`not_allowed`、`bad_request`）→ ack（失败带 err）；临时失败（notifier 崩溃/超时/`temporary`）→ 重启 notifier 重试一次，仍失败则不 ack，用长定时 60 s 后重试，最多 5 次，之后 ack `err=gave_up`。
+6. ack 后更新本地 ack 并持久化 state.json（临时文件 + fsync + rename）。
+
+### 3.6 notifier 进程管理
+
+- `/system/bin/app_process`，`CLASSPATH=<module_dir>/notifier.dex`，参数 `/system/bin xpush.Notifier`。若环境里缺 `BOOTCLASSPATH`/`DEX2OATBOOTCLASSPATH`/`SYSTEMSERVERCLASSPATH`，从 `/proc/1/environ` 补齐。
+- 子进程设 `PR_SET_PDEATHSIG(SIGKILL)`；stderr 持续读出写入日志（防止管道写满死锁）；stdout 只解析结果行，无法解析的行写日志后丢弃。
+- 常驻；退出后退避重启（1 s、5 s、30 s）。`oom_score_adj`：xpushd −1000，notifier −800。
+
+### 3.7 控制接口、状态与文件
+
+- 控制接口：抽象 Unix socket `@xpushd`，只接受 uid 0（`SO_PEERCRED`）。命令：`status` → 内存中的状态 JSON；`notify <json>` → 用常驻 notifier 发一条（走与正式消息相同的路径），返回结果。
+- 命令行：`xpushd run [--config <path>]`；`xpushd status`、`xpushd notify '<json>'` 通过控制接口与运行中的进程通信，连不上时 `status` 输出 `{"running":false}`。
+- 退出码：收到 SIGTERM/SIGINT 正常退出 → 0（service.sh 立即重启，除非存在 disable 文件）；其他错误 → 非 0（退避重启）。
+- **状态只在内存里**，不再写 status.json（避免闪存写入和过期数据）。持久化只有 state.json（本地 ack、epoch、各网络心跳状态），变化时写。
 
 | 路径 | 内容 |
 |---|---|
-| `/data/adb/modules/xpush/` | 模块本体：`bin/xpushd`、`notifier.dex`、`service.sh`、`action.sh`、`webroot/` |
-| `/data/adb/xpush/config.toml` | 配置（模块升级不覆盖） |
-| `/data/adb/xpush/state.json` | 已处理 seq、各网络 T |
-| `/data/adb/xpush/status.json` | 运行状态和统计（WebUI 读取）；事件触发写入，最多 60 s 一次 |
+| `/data/adb/modules/xpush/` | `bin/xpushd`、`notifier.dex`（0444）、`service.sh`、`action.sh`、`uninstall.sh`、`webroot/` |
+| `/data/adb/xpush/config.toml` | 配置（0600，模块升级不覆盖） |
+| `/data/adb/xpush/state.json` | 本地 ack、epoch、各网络 T/计数/锁定截止 |
 | `/data/adb/xpush/icons/` | 图标缓存 |
-| `/data/adb/xpush/xpushd.log` | 日志，1 MiB 轮转留 1 份 |
+| `/data/adb/xpush/xpushd.log`、`service.log` | 日志（1 MiB / 256 KiB 轮转） |
 
 ```toml
 server = "wss://push.example.com/ws"
 token = "<device token>"
 # 可选
+module_dir = "/data/adb/modules/xpush"
+allow_packages = []          # 非空时只允许给这些包发通知
 hb_initial = 240
+hb_min = 60
+hb_step = 120
 hb_max_mobile = 1680
 hb_max_wifi = 3600
-piggyback_ratio = 0.5
 log_level = "info"
 ```
 
-命令行：`xpushd run`（前台运行）、`xpushd status`（打印 status.json）、`xpushd notify '<json>'`（不经服务器，直接让 notifier 发一条，用于 WebUI 测试按钮）。
-
 ## 4. notifier（`notifier/`）
 
-- Java，`javac --release 11` + d8 生成 `notifier.dex`，只依赖 Android 框架（反射调用隐藏 API），JSON 用 `org.json`。
-- 协议：stdin 每行一个 JSON 请求，stdout 每行一个 JSON 结果（stdout 只能输出结果行，日志走 stderr）。
-  - `{"op":"post","seq":N,"m":{…消息字段…},"icon_path":"…","small_icon_path":"…"}` → `{"seq":N,"ok":true}` 或 `{"seq":N,"ok":false,"err":"no_package|notifications_disabled|…","msg":"…"}`
-  - `{"op":"cancel","to":"pkg","collapse_id":"…"}`、`{"op":"ping"}`
+- Java，`javac --release 11` + d8 → `notifier.dex`；只依赖 Android 框架，隐藏 API 反射调用（按名字 + **参数类型**精确匹配，失败时把候选签名写到 stderr）；JSON 用 `org.json`。
+- 启动：保存原始 stdout 专用于协议输出（UTF-8，每行 flush），并把 `System.out` 重定向到 `System.err`；`Looper.prepareMainLooper()`、`ActivityThread.systemMain()`；stdin 读取放在后台线程，主线程 `Looper.loop()`。stdin EOF → 退出。
+- 协议：
+  - `{"op":"post","seq":N,"m":{…},"icon_path":"…","small_icon_path":"…"}` → `{"seq":N,"ok":true}` / `{"seq":N,"ok":false,"err":"…","msg":"…"}`
+  - `{"op":"cancel","seq":N,"m":{"to","collapse_id","user_id"}}`、`{"op":"ping"}`
+  - err 取值：`no_package`、`notifications_disabled`、`channel_disabled`、`bad_request`、`temporary`。
 - 发通知：
-  - 上下文：`ActivityThread.systemMain().getSystemContext().createPackageContext(pkg, CONTEXT_IGNORE_SECURITY)`，按包缓存。
-  - 渠道：`INotificationManager.createNotificationChannelsForPackage(pkg, uid, ParceledListSlice)`，渠道 id = `xpush_` + 渠道名的短哈希；已建过的缓存，不重复调用。
-  - 发送：`enqueueNotificationWithTag(pkg, "android", "xpush", id, notification, 0)`；`id` 有 `collapse_id` 时取其哈希，否则取 seq。
-  - 先检查 `areNotificationsEnabledForPackage(pkg, uid)`，被禁用就返回 `notifications_disabled`，不静默丢失。
-  - 点击：`link` 能在目标包内解析（`resolveActivity` + `setPackage`）就用它；否则用 `getLaunchIntentForPackage`。`PendingIntent.getActivity(目标包 Context, …, FLAG_IMMUTABLE|FLAG_UPDATE_CURRENT)`。`setAutoCancel(true)`。
-  - 图标：`BitmapFactory.decodeFile`；**不要用 Paint 画文字**。小图标缺省用内置的白色圆形位图。
-- 进程常驻、空闲时阻塞在 stdin 读上，不做任何周期性工作。
+  - 上下文：系统 Context `createPackageContextAsUser(pkg, CONTEXT_IGNORE_SECURITY, UserHandle.of(user_id))`；uid 用 `getPackageUidAsUser`。按 (pkg, user) 缓存，附带 versionCode + lastUpdateTime，变化或出错时失效重建。
+  - 检查：`areNotificationsEnabledForPackage(pkg, uid)` 为 false → `notifications_disabled`；目标渠道 importance 为 NONE → `channel_disabled`。
+  - 渠道：id = `xpush_` + 渠道名 SHA-1 前 8 位 hex；`createNotificationChannelsForPackage` 每个 (pkg, user, 渠道) 只调一次（缓存失效后重调）。importance：high→HIGH，default→DEFAULT，low→LOW。
+  - tag / id：有 collapse_id → tag `xpush:c:<collapse_id>`、id 0；否则 tag `xpush`、id `seq & 0x7fffffff`。
+  - 发送：`enqueueNotificationWithTag(pkg, "android", tag, id, notification, user_id)`。
+  - 点击（安全）：link 的 scheme 为 `file`/`content`/`intent`/`javascript`/`data`（不分大小写）时不用；否则 `Intent(ACTION_VIEW, uri).setPackage(pkg)` + `resolveActivity`，且解析到的 Activity **必须 exported 且无 permission**，否则回退到 `getLaunchIntentForPackage`；都没有就不设 contentIntent。`FLAG_ACTIVITY_NEW_TASK`，`PendingIntent.getActivity(目标包 Context, id 或 tag 哈希, intent, FLAG_IMMUTABLE|FLAG_UPDATE_CURRENT)`。
+  - 内容：body 为空则不设正文和 BigTextStyle。`setAutoCancel(true)`、`setShowWhen(true)`。
+  - 图标：`BitmapFactory` 先 `inJustDecodeBounds`，按 `inSampleSize` 缩到 ≤ 512 px 再解码；失败就忽略该图标。**禁止 Paint/Canvas 画文字**。默认小图标是直接写像素生成的白色实心圆。
+  - Binder 失效（`DeadObjectException`）→ 重新获取服务重试一次，仍失败返回 `temporary`；连续多次则退出，由 xpushd 重启。
 
 ## 5. 模块（`module/`）
 
-- KernelSU-Next 模块：`module.prop`（id=xpush）、`service.sh`、`action.sh`（重启守护进程）、`uninstall.sh`、`webroot/index.html`。
-- `service.sh`：等 `sys.boot_completed=1`；没有 `config.toml` 就只写日志不启动；守护循环 `xpushd run`，异常退出按 5 s→5 min 退避重启；设 `oom_score_adj=-1000`。
-- WebUI（KernelSU 的 `ksu.exec`）：显示 status.json（在线状态、各网络 T、搭车/兜底次数、重连次数、最近延迟）、编辑 config.toml、重启、发测试通知。
-- 打包：`tools/package-module.sh` 产出 `dist/xpush-<版本>.zip`。
+- `service.sh`：等 `sys.boot_completed=1` **且用户 0 已解锁**（`sys.user.0.ce_available=true`，待真机核实属性名）；token 未填只写日志；守护循环：退出码 0 立即重启，非 0 按 5 s→15 s→60 s→300 s 退避（正常运行 > 10 分钟后复位）；存在 `/data/adb/xpush/disable` 时不启动；`oom_score_adj=-1000`。
+- `customize.sh`：`bin/xpushd` 0755、`notifier.dex` 0444、`/data/adb/xpush` 0700、`config.toml` 0600（不存在时从示例复制）。
+- `action.sh`：向 xpushd 发 SIGTERM（立即重启），打印状态。
+- `uninstall.sh`：停止守护循环和 xpushd；保留 `config.toml`，删除其余状态。
+- WebUI：状态（在线、当前网络与 T、各网络 T、搭车/兜底/试探心跳次数与兜底占比、重连、消息数、失败原因、最近错误）、配置编辑、测试通知、日志、重启。**所有用户输入都用 base64 传给 shell**，不拼接字符串。
+- 打包：`tools/package-module.ps1` → `dist/xpush-<版本>.zip`。
 
 ## 6. 验收标准
 
-1. 服务器 `POST /api/send` 后，手机亮屏时 3 s 内、深度 Doze 下 10 s 内弹出通知，以目标应用名义显示，标题/正文/图标与请求一致，点击直接打开 `link`。
-2. 手机断网 10 分钟后恢复，期间的消息全部补发、不重复。
-3. 杀掉 xpushd 或 notifier 后 10 s 内自动恢复。
-4. 待机 24 小时：xpushd 的兜底心跳占全部心跳 < 20%，Battery Historian 中没有 xpushd 的异常唤醒。
-5. 服务器从不主动发 ping；nginx 按 `docs/nginx.md` 配置后连接能空闲 ≥ 30 分钟不断开。
+1. 亮屏 3 s 内、深度 Doze 下 10 s 内弹出通知；以目标应用名义显示；标题/正文/图标正确；点击直接打开 link。
+2. 目标应用被 NoActive 冻结时，通知照常显示，点击能正常打开。
+3. 断网 10 分钟后恢复：消息全部补发、不重复、同一包不触发系统限流。
+4. 杀掉 xpushd 或 notifier 后 10 s 内恢复；重启手机解锁后自动连上。
+5. `force-idle` 下按域名能解析并连接；真实灭屏静置 30 分钟后下行延迟 ≤ 10 s。
+6. 待机 24 h：兜底心跳占全部心跳 < 20%；Battery Historian 中 xpushd、notifier 无异常唤醒。
+7. 服务器从不主动发包；Wi-Fi 下连接能空闲 ≥ 30 分钟不被中间设备断开。
+
+## 7. 暂不做（后续版本）
+
+- `priority=normal`（攒到心跳时下发）：与累计确认有冲突，v1 去掉，所有消息立即下发。
+- VPN 开启时绕过 VPN 直连（`SO_MARK` 带 protect 位）。v1：VPN 开着时连接走 VPN。
+- 端到端加密。v1：消息确认后服务器立即删除正文。
