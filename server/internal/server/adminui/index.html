@@ -1,1 +1,60 @@
-<!doctype html><meta charset="utf-8"><title>XPush 管理后台</title><link rel="stylesheet" href="app.css"><script src="app.js" defer></script><p>placeholder</p>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+<title>XPush 管理后台</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<main id="login" class="login" hidden>
+  <div class="login-card">
+    <img class="login-logo" src="logo.svg" alt="" width="64" height="64">
+    <h1>XPush 管理后台</h1>
+    <p id="login-sub" class="login-sub">请输入管理员密码</p>
+    <form id="login-form" class="login-form">
+      <label class="field">
+        <span class="field-label">管理员密码</span>
+        <input id="login-pw" type="password" autocomplete="current-password" required>
+      </label>
+      <p id="login-err" class="form-error" role="alert" hidden></p>
+      <button id="login-btn" class="btn primary block" type="submit">登录</button>
+    </form>
+    <div id="login-disabled" class="login-disabled" hidden>
+      <p>服务器还没有设置管理员密码。在服务器上执行（输入密码时不会显示）：</p>
+      <pre class="code-pre">cd /opt/xpush/server
+IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose exec -T xpush xpush-server hash-password; unset P</pre>
+      <p>把输出的那一行写进 <code>data/config.toml</code>：</p>
+      <pre class="code-pre">admin_password_hash = "pbkdf2-sha256$…"</pre>
+      <p>然后执行 <code>docker compose restart</code>，再刷新本页。</p>
+    </div>
+  </div>
+</main>
+
+<div id="app" class="shell" hidden>
+  <aside class="side">
+    <a class="brand" href="#/overview">
+      <img src="logo.svg" alt="" width="36" height="36">
+      <span><b>XPush</b><small id="ver">管理后台</small></span>
+    </a>
+    <nav id="nav" class="nav" aria-label="主导航"></nav>
+    <button id="logout" class="side-logout" type="button">退出登录</button>
+  </aside>
+  <main class="main">
+    <header class="top">
+      <img class="top-logo" src="logo.svg" alt="" width="30" height="30">
+      <h1 id="page-title">概览</h1>
+      <div id="top-actions" class="top-actions"></div>
+      <button id="logout-m" class="icon-btn top-logout" type="button" aria-label="退出登录" title="退出登录"></button>
+    </header>
+    <section id="view" class="view" aria-live="polite"></section>
+  </main>
+  <nav id="tabbar" class="tabbar" aria-label="主导航"></nav>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

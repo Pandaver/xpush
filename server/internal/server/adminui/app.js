@@ -1,1 +1,1067 @@
-// placeholder
+'use strict';
+// XPush admin console. Plain JS, no build step, served under a strict CSP
+// (no inline scripts, no style attributes). User data only goes through
+// textContent and attribute setters, never innerHTML.
+
+const $ = id => document.getElementById(id);
+const S = {
+  version: '', page: '', overview: null, tokens: null, devices: null, icons: null,
+  timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
+};
+
+/* ---------------- DOM helpers ---------------- */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  let value;
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k === 'value') value = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (['hidden', 'disabled', 'checked', 'required', 'open', 'multiple'].includes(k)) el[k] = Boolean(v);
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  add(el, kids);
+  if (value !== undefined) el.value = value;
+  return el;
+}
+function add(el, kids) {
+  for (const kid of [kids].flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : String(kid));
+  }
+  return el;
+}
+const SVGNS = 'http://www.w3.org/2000/svg';
+function sv(tag, attrs, text) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, String(v));
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+const ICONS = {
+  overview: '<rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/>',
+  tokens: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M17.5 5.5l3 3M15 8l2 2"/>',
+  devices: '<rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M11 18.5h2"/>',
+  send: '<path d="M21.5 2.5 10.6 13.4M21.5 2.5l-6.9 19-4-8.1-8.1-4z"/>',
+  icons: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.5-4.5L5 21"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4.5M12 16h.01"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4.5M12 8h.01"/>',
+  warn: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  minus: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
+  edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5"/>',
+  rotate: '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.2L3 16M3 21v-5h5"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+};
+function icon(name, size = 18) {
+  const span = document.createElement('span');
+  span.className = 'ic';
+  span.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+  return span;
+}
+const btn = (label, opts = {}) => h('button', { type: opts.type || 'button', class: 'btn ' + (opts.kind || ''), onclick: opts.onClick, disabled: opts.disabled, title: opts.title },
+  opts.icon ? icon(opts.icon, 16) : null, opts.short ? h('span', { class: 'label' }, label) : label);
+const badge = (tone, ic, text, title) => h('span', { class: 'badge ' + (tone || ''), title }, ic ? icon(ic) : null, text);
+const field = (label, control, hint) => h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), control, hint ? h('span', { class: 'field-hint' }, hint) : null);
+const banner = (tone, ...kids) => h('div', { class: 'banner ' + (tone || '') }, icon(tone === 'warn' ? 'warn' : 'info'), h('div', {}, kids));
+const empty = (ic, title, text, action) => h('div', { class: 'empty' }, icon(ic, 22), h('b', {}, title), text ? h('span', {}, text) : null, action);
+const cardHead = (title, hint, extra) => h('header', { class: 'card-head' }, h('h2', {}, title), hint ? h('span', { class: 'hint' }, hint) : null, extra);
+const opt = (value, label) => h('option', { value }, label);
+
+/* ---------------- formatting ---------------- */
+const pad = n => String(n).padStart(2, '0');
+const sum = a => a.reduce((x, y) => x + (y || 0), 0);
+function fmtDate(ms) { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function fmtClock(ms) { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function fmtTime(ms) { const d = new Date(ms); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${fmtClock(ms)}`; }
+function fmtFull(ms) { return `${fmtDate(ms)} ${fmtClock(ms)}:${pad(new Date(ms).getSeconds())}`; }
+function ago(ms) {
+  if (ms == null) return '—';
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 45) return '刚刚';
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} 分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)} 天前`;
+  return fmtDate(ms);
+}
+function dur(ms) {
+  const m = Math.floor(Math.max(0, ms) / 60000);
+  if (m < 1) return '不到 1 分钟';
+  if (m < 60) return `${m} 分钟`;
+  const hh = Math.floor(m / 60);
+  if (hh < 24) return m % 60 ? `${hh} 小时 ${m % 60} 分` : `${hh} 小时`;
+  const d = Math.floor(hh / 24);
+  return hh % 24 ? `${d} 天 ${hh % 24} 小时` : `${d} 天`;
+}
+function msParts(ms) {
+  if (ms == null) return ['—', ''];
+  if (ms < 1000) return [String(Math.round(ms)), 'ms'];
+  return [(ms / 1000).toFixed(ms < 10000 ? 1 : 0), 's'];
+}
+const fmtMs = ms => (ms == null ? '—' : msParts(ms).join(' '));
+function fmtInterval(ms) {
+  if (ms == null) return '—';
+  return ms < 60000 ? `${Math.round(ms / 1000)} 秒` : `${Math.round(ms / 60000)} 分钟`;
+}
+function fmtBytes(n) {
+  if (n == null) return '—';
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+const fmtNum = n => (n == null ? '—' : Number(n).toLocaleString('zh-CN'));
+function dayLabel(ms) {
+  const d = new Date(ms), t = new Date();
+  const days = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+  return days === 0 ? '今天' : days === 1 ? '昨天' : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function hourRange(t) {
+  const d = new Date(t), e = new Date(t + 3600000), day = dayLabel(t);
+  return `${day === '今天' ? '' : day + ' '}${pad(d.getHours())}:00–${pad(e.getHours())}:00`;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const APPS = {
+  'org.telegram.messenger': 'Telegram', 'com.tencent.mm': '微信', 'com.tencent.mobileqq': 'QQ', 'tv.danmaku.bili': '哔哩哔哩',
+  'com.netease.cloudmusic': '网易云音乐', 'com.zhihu.android': '知乎', 'com.eg.android.AlipayGphone': '支付宝', 'com.taobao.taobao': '淘宝',
+  'com.xingin.xhs': '小红书', 'com.coolapk.market': '酷安', 'com.alibaba.android.rimet': '钉钉', 'com.ss.android.lark': '飞书',
+  'com.sina.weibo': '微博', 'com.jingdong.app.mall': '京东', 'com.ss.android.ugc.aweme': '抖音', 'com.github.android': 'GitHub',
+  'com.google.android.gm': 'Gmail', 'com.twitter.android': 'X', 'com.discord': 'Discord', 'com.whatsapp': 'WhatsApp',
+};
+const appName = pkg => APPS[pkg] || (pkg ? pkg.split('.').pop() : '未知应用');
+const RESULT = {
+  notifications_disabled: '应用通知已关闭', channel_disabled: '推送类别已关闭', no_package: '应用未安装', not_allowed: '不在手机允许列表',
+  gave_up: '多次失败已放弃', temporary: '临时错误', bad_request: '请求无效', revoked: '设备已作废',
+};
+const resultText = r => RESULT[r] || r || '失败';
+const ERR = {
+  network: '连不上服务器，请检查网络', unauthorized: '登录已失效，请重新登录', bad_password: '密码不对', admin_disabled: '后台尚未启用',
+  bad_origin: '请求来源不正确，请刷新页面后重试', invalid_input: '输入格式不正确', unsupported_content_type: '请求格式不正确',
+  invalid_name: '名称需为 1–40 个字符，且不能包含控制字符', invalid_packages: '包名格式不正确，或超过 50 个', invalid_expires_at: '到期时间必须晚于现在',
+  name_taken: '已有同名的令牌', revoked: '该令牌已作废，不能修改', invalid_id: '设备 ID 只能包含字母、数字、- 和 _，以字母或数字开头，最长 32 位',
+  id_taken: '这个设备 ID 已被使用（包括已作废的设备）', invalid_to: '包名格式不正确', invalid_title: '标题不能为空，最长 256 个字符',
+  invalid_body: '正文最长 4096 个字符', invalid_link: '链接最长 2048 个字符', invalid_channel: '类别名最长 40 个字符', invalid_importance: '重要性取值不正确',
+  invalid_collapse_id: '替换标识最长 64 个字符（撤回时必填）', invalid_user_id: '用户 ID 不正确', invalid_ttl: '有效期不正确',
+  invalid_icon_name: '图标名只能包含字母、数字、. _ -，最长 64 位', unknown_icon: '图标不存在，请先上传', unknown_device: '设备不存在或已作废',
+  no_devices: '还没有可用的设备，请先在“设备”页添加', invalid_png: '不是有效的 PNG，或宽高超过 512 像素', too_large: '文件太大（上限 64 KB）',
+  not_found: '要操作的对象不存在，可能已被删除', database_error: '服务器数据库出错，请稍后再试', invalid_body_size: '内容太长',
+};
+class ApiError extends Error {
+  constructor(code, status, data) { super(code); this.code = code; this.status = status; this.data = data || {}; }
+}
+function errText(e) {
+  if (!(e instanceof ApiError)) return (e && e.message) || String(e);
+  if (e.code === 'too_many_attempts') return `尝试次数过多，请 ${Math.max(1, Math.ceil((e.data.retry_after || 60) / 60))} 分钟后再试`;
+  return ERR[e.code] || `请求失败（${e.code}）`;
+}
+
+/* ---------------- API ---------------- */
+async function api(method, path, body) {
+  const init = { method, headers: {}, credentials: 'same-origin', cache: 'no-store' };
+  if (method !== 'GET') init.headers['X-XPush-Admin'] = '1';
+  if (body instanceof Blob) { init.body = body; init.headers['Content-Type'] = 'image/png'; }
+  else if (body !== undefined) { init.body = JSON.stringify(body); init.headers['Content-Type'] = 'application/json'; }
+  let res;
+  try { res = await fetch('api/' + path, init); } catch { throw new ApiError('network', 0); }
+  if (res.status === 204) return null;
+  let data = null;
+  try { data = await res.json(); } catch { /* empty or non-JSON body */ }
+  if (!res.ok) {
+    const code = (data && data.error) || `http_${res.status}`;
+    if (code === 'unauthorized' && path !== 'session' && path !== 'login') showLogin('登录已失效，请重新登录');
+    if (code === 'admin_disabled') showLogin('', true);
+    throw new ApiError(code, res.status, data);
+  }
+  return data;
+}
+async function iconURL(name, sha) {
+  const key = name + '@' + sha;
+  if (S.blobs.has(key)) return S.blobs.get(key);
+  const res = await fetch('api/icons/' + encodeURIComponent(name), { credentials: 'same-origin', cache: 'no-store' });
+  if (!res.ok) throw new ApiError('not_found', res.status);
+  const url = URL.createObjectURL(await res.blob());
+  S.blobs.set(key, url);
+  return url;
+}
+function iconImg(i, cls) {
+  const img = h('img', { class: cls, alt: '' });
+  img.hidden = true;
+  iconURL(i.name, i.sha).then(u => { img.src = u; img.hidden = false; }).catch(() => {});
+  return img;
+}
+
+/* ---------------- UI primitives ---------------- */
+let toastTimer = 0;
+function toast(msg, tone = '') {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast show ' + tone;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = 'toast'; }, tone === 'bad' ? 4200 : 2400);
+}
+async function copy(text, what = '已复制') {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = h('textarea', { class: 'sr-only', value: text });
+    document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove();
+  }
+  toast(what);
+}
+function codeBox(text, cls = '') {
+  const pre = h('pre', {}, text);
+  const box = h('div', { class: 'code ' + cls }, pre,
+    h('button', { type: 'button', class: 'icon-btn', title: '复制', 'aria-label': '复制', onclick: () => copy(box.dataset.text || '') }, icon('copy', 16)));
+  box.dataset.text = text;
+  box.set = t => { box.dataset.text = t; pre.textContent = t; };
+  return box;
+}
+function setBusy(button, on) {
+  button.classList.toggle('busy', on);
+  button.disabled = on;
+}
+
+// Modal dialog. Actions: [{label, kind, primary, onClick(dlg) -> false keeps it open}]
+function openDialog({ title, body, actions = [], wide = false }) {
+  const err = h('p', { class: 'form-error', role: 'alert', hidden: true });
+  const foot = h('footer', { class: 'dlg-foot' });
+  const form = h('form', { class: 'dlg-box' },
+    h('header', { class: 'dlg-head' }, h('h2', {}, title),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': '关闭', onclick: () => dlg.close() }, icon('x'))),
+    h('div', { class: 'dlg-body' }, body, err), foot);
+  // autofocus on the dialog itself: focus lands on the dialog, not on the close button.
+  const dlg = h('dialog', { class: 'dlg' + (wide ? ' wide' : ''), autofocus: true }, form);
+  const ctl = { el: dlg, close: () => dlg.close(), error(msg) { err.textContent = msg || ''; err.hidden = !msg; } };
+  let primary = null;
+  async function run(a, b) {
+    ctl.error('');
+    const all = [...foot.querySelectorAll('button')];
+    all.forEach(x => { x.disabled = true; });
+    b.classList.add('busy');
+    try {
+      const keep = a.onClick ? await a.onClick(ctl) : undefined;
+      if (keep !== false) dlg.close();
+    } catch (e) {
+      ctl.error(errText(e));
+    } finally {
+      all.forEach(x => { x.disabled = false; });
+      b.classList.remove('busy');
+    }
+  }
+  for (const a of actions) {
+    const b = h('button', { type: a.primary ? 'submit' : 'button', class: 'btn ' + (a.kind || (a.primary ? 'primary' : '')) }, a.label);
+    if (a.primary) primary = { a, b };
+    else b.addEventListener('click', () => (a.onClick ? run(a, b) : dlg.close()));
+    foot.append(b);
+  }
+  form.addEventListener('submit', e => { e.preventDefault(); if (primary) run(primary.a, primary.b); });
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  return ctl;
+}
+function confirmDialog({ title, text, ok, danger = true, onOk }) {
+  return openDialog({
+    title, body: h('p', { class: 'confirm-text' }, text),
+    actions: [{ label: '取消' }, { label: ok, primary: true, kind: danger ? 'danger solid' : 'primary', onClick: onOk }],
+  });
+}
+const strong = t => h('b', {}, t);
+
+/* ---------------- pages & routing ---------------- */
+const PAGES = {
+  overview: {
+    title: '概览', nav: '概览', ready: () => !!S.overview, load: loadOverview, render: renderOverview,
+    actions: () => [btn('刷新', { icon: 'refresh', short: true, onClick: () => showPage('overview') })],
+  },
+  tokens: {
+    title: 'API 令牌', nav: '令牌', ready: () => !!S.tokens, load: loadTokens, render: renderTokens,
+    actions: () => [btn('新建令牌', { icon: 'plus', kind: 'primary', short: true, onClick: createToken })],
+  },
+  devices: {
+    title: '设备', nav: '设备', ready: () => !!S.devices, load: loadDevices, render: renderDevices,
+    actions: () => [btn('添加设备', { icon: 'plus', kind: 'primary', short: true, onClick: addDevice })],
+  },
+  send: { title: '发送测试', nav: '发送', ready: () => !!(S.devices && S.icons), load: loadSend, render: renderSend, keepOnRefresh: true },
+  icons: { title: '图标', nav: '图标', ready: () => !!S.icons, load: loadIcons, render: renderIcons },
+};
+async function loadOverview() { S.overview = await api('GET', 'overview'); }
+async function loadTokens() { S.tokens = (await api('GET', 'tokens')).tokens || []; }
+async function loadDevices() { S.devices = (await api('GET', 'devices')).devices || []; }
+async function loadIcons() { S.icons = (await api('GET', 'icons')).icons || []; }
+async function loadSend() { await Promise.all([loadDevices(), loadIcons(), S.overview ? null : loadOverview().catch(() => {})]); }
+
+function currentPage() {
+  const m = location.hash.match(/^#\/([a-z]+)/);
+  return m && PAGES[m[1]] ? m[1] : 'overview';
+}
+function repaint() {
+  const p = PAGES[S.page];
+  if (p && p.ready()) $('view').replaceChildren(...[p.render()].flat());
+}
+async function showPage(name, { quiet = false } = {}) {
+  const p = PAGES[name];
+  const first = S.page !== name;
+  S.page = name;
+  for (const a of document.querySelectorAll('[data-page]')) {
+    a.classList.toggle('active', a.dataset.page === name);
+    if (a.dataset.page === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+  $('page-title').textContent = p.title;
+  document.title = `${p.title} · XPush 管理后台`;
+  $('top-actions').replaceChildren(...(p.actions ? p.actions() : []));
+  const view = $('view');
+  const had = p.ready();
+  if (first) {
+    view.replaceChildren(...(had ? [p.render()].flat() : [h('div', { class: 'loading' }, '加载中…')]));
+    window.scrollTo(0, 0);
+  } else if (!quiet) view.classList.add('stale');
+  try {
+    await p.load();
+    if (S.page !== name) return;
+    // Pages holding user input (send) are rendered once from cache and not replaced on refresh.
+    if (!(p.keepOnRefresh && had)) repaint();
+  } catch (e) {
+    if (S.page !== name || e.code === 'unauthorized' || e.code === 'admin_disabled') return;
+    if (!had) view.replaceChildren(h('div', { class: 'error-state' }, icon('alert', 28), h('span', {}, errText(e)), btn('重试', { onClick: () => { S.page = ''; showPage(name); } })));
+    else if (!quiet) toast(errText(e), 'bad');
+  } finally {
+    view.classList.remove('stale');
+  }
+}
+async function reload(...loaders) {
+  await Promise.all(loaders.map(f => f().catch(() => {})));
+  repaint();
+}
+
+/* ---------------- session ---------------- */
+function showLogin(message = '', disabled = false) {
+  clearInterval(S.timer);
+  S.page = '';
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  $('app').hidden = true;
+  $('login').hidden = false;
+  $('login-form').hidden = disabled;
+  $('login-disabled').hidden = !disabled;
+  $('login-sub').textContent = disabled ? '后台尚未启用' : '请输入管理员密码';
+  const err = $('login-err');
+  err.textContent = message; err.hidden = !message;
+  document.title = 'XPush 管理后台';
+  if (!disabled) setTimeout(() => $('login-pw').focus(), 0);
+}
+function showApp() {
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('ver').textContent = S.version ? `管理后台 · v${S.version}` : '管理后台';
+  S.page = '';
+  showPage(currentPage());
+  clearInterval(S.timer);
+  S.timer = setInterval(() => {
+    if (S.page === 'overview' && document.visibilityState === 'visible' && !document.querySelector('dialog[open]')) showPage('overview', { quiet: true });
+  }, 15000);
+}
+async function boot() {
+  for (const el of [$('nav'), $('tabbar')]) {
+    el.replaceChildren(...Object.entries(PAGES).map(([k, p]) => h('a', { href: '#/' + k, 'data-page': k }, icon(k, 20), h('span', {}, p.nav))));
+  }
+  $('logout').prepend(icon('logout'));
+  $('logout-m').append(icon('logout', 20));
+  for (const b of [$('logout'), $('logout-m')]) b.addEventListener('click', logout);
+  $('login-form').addEventListener('submit', login);
+  window.addEventListener('hashchange', () => { if (!$('app').hidden) showPage(currentPage()); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && S.page === 'overview' && !$('app').hidden) showPage('overview', { quiet: true });
+  });
+  try {
+    const s = await api('GET', 'session');
+    S.version = s.version || '';
+    showApp();
+  } catch (e) {
+    if (e.code === 'admin_disabled') showLogin('', true);
+    else showLogin(e.code === 'unauthorized' ? '' : errText(e));
+  }
+}
+async function login(e) {
+  e.preventDefault();
+  const b = $('login-btn'), pw = $('login-pw'), err = $('login-err');
+  err.hidden = true;
+  setBusy(b, true);
+  try {
+    await api('POST', 'login', { password: pw.value });
+    pw.value = '';
+    const s = await api('GET', 'session');
+    S.version = s.version || '';
+    showApp();
+  } catch (x) {
+    if (x.code === 'admin_disabled') return;
+    err.textContent = errText(x); err.hidden = false;
+    pw.select();
+  } finally {
+    setBusy(b, false);
+  }
+}
+async function logout() {
+  try { await api('POST', 'logout'); } catch { /* cookie is cleared server-side either way */ }
+  S.overview = S.tokens = S.devices = S.icons = null;
+  showLogin();
+}
+
+/* ---------------- overview ---------------- */
+function tile(label, [value, unit], sub, tone) {
+  return h('section', { class: 'card tile' },
+    h('div', { class: 'tile-label' }, label),
+    h('div', { class: 'tile-value' }, value, unit ? h('small', {}, unit) : null),
+    h('div', { class: 'tile-sub ' + (tone || '') }, sub));
+}
+function renderOverview() {
+  const o = S.overview, st = o.stats, lat = st.latency_ms || {};
+  const failed = sum(Object.values(st.failures || {}));
+  const pending = sum(o.devices.map(d => d.pending));
+  const online = o.devices.filter(d => d.online).length;
+  const rate = st.sent ? Math.min(1, st.delivered / st.sent) : null;
+  const pct = rate == null ? ['—', ''] : [rate === 1 ? '100' : (rate * 100).toFixed(1), '%'];
+  return [
+    h('div', { class: 'tiles' },
+      tile('24 小时发送', [fmtNum(st.sent), '条'], `送达 ${fmtNum(st.delivered)} · 失败 ${fmtNum(failed)}`),
+      tile('送达率', pct, pending ? `${pending} 条等待送达` : '没有积压', pending ? 'warn' : ''),
+      tile('送达延迟（中位数）', msParts(lat.p50), `p95 ${fmtMs(lat.p95)} · 最长 ${fmtMs(lat.max)}`),
+      tile('设备在线', [String(online), `/ ${o.devices.length}`],
+        !o.devices.length ? '还没有设备' : online === o.devices.length ? '全部在线' : `${o.devices.length - online} 台离线`,
+        !o.devices.length ? '' : online === o.devices.length ? 'ok' : 'warn')),
+    h('div', { class: 'split' },
+      h('section', { class: 'card' }, cardHead('最近 24 小时', `共 ${fmtNum(sum(o.series.map(d => d.sent)))} 条`), chart24(o.series)),
+      devicesMini(o.devices)),
+    h('div', { class: 'split' },
+      recentCard(o.recent),
+      h('div', { class: 'col' }, failuresCard(st.failures), serverCard(o.server))),
+  ];
+}
+function devicesMini(devs) {
+  const card = h('section', { class: 'card' }, cardHead('设备', null, h('a', { href: '#/devices', class: 'hint' }, '管理')));
+  if (!devs.length) {
+    card.append(empty('devices', '还没有设备', '添加一台手机后才能收到推送。', h('a', { class: 'btn primary', href: '#/devices' }, '去添加')));
+    return card;
+  }
+  const now = Date.now();
+  for (const d of devs) {
+    card.append(h('div', { class: 'mini' },
+      h('span', { class: 'dot ' + (d.online ? 'ok' : ''), title: d.online ? '在线' : '离线' }),
+      h('div', { class: 'mini-main' }, h('b', {}, d.name || d.id),
+        h('small', {}, d.online ? `在线 · 已连接 ${dur(now - d.connected_since)}`
+          : d.last_heartbeat ? `离线 · 最后心跳 ${ago(d.last_heartbeat)}` : '离线 · 从未连接')),
+      h('div', { class: 'mini-side' }, h('small', {}, d.pending ? '待送达' : '平均心跳'),
+        h('b', {}, d.pending ? `${d.pending} 条` : fmtInterval(d.avg_interval_ms)))));
+  }
+  return card;
+}
+function stateBadge(r, cancel) {
+  switch (r.state) {
+    case 'delivered': return badge('ok', 'check', `${cancel ? '已撤回' : '已送达'} · ${fmtMs(r.latency_ms)}`);
+    case 'failed': return badge('bad', 'alert', resultText(r.result), r.result);
+    case 'pending': return badge('warn', 'clock', '等待送达');
+    default: return badge('', 'minus', '未送达', '已过期、被同一替换标识的新消息替换，或设备已作废');
+  }
+}
+function recentCard(items) {
+  const card = h('section', { class: 'card' }, cardHead('最近推送', items.length ? `最近 ${items.length} 条` : null));
+  if (!items.length) {
+    card.append(empty('bell', '还没有推送记录', '发一条测试推送看看效果。', h('a', { class: 'btn primary', href: '#/send' }, '去发送')));
+    return card;
+  }
+  card.append(h('div', { class: 'feed' }, items.map(r => h('div', { class: 'feed-item' },
+    h('div', { class: 'feed-time', title: fmtFull(r.ts) }, fmtClock(r.ts), h('small', {}, dayLabel(r.ts))),
+    h('div', { class: 'feed-main' },
+      h('b', {}, r.pkg ? appName(r.pkg) : '（未记录应用）'),
+      h('small', {}, [r.pkg, r.token ? `来自 ${r.token}` : null, `${r.device} #${r.seq}`].filter(Boolean).join(' · '))),
+    stateBadge(r)))));
+  return card;
+}
+function failuresCard(f) {
+  const entries = Object.entries(f || {}).sort((a, b) => b[1] - a[1]);
+  const card = h('section', { class: 'card' }, cardHead('失败原因', '24 小时'));
+  if (!entries.length) card.append(h('div', { class: 'card-body' }, h('div', { class: 'ok-line' }, icon('check'), '没有失败')));
+  else card.append(h('div', { class: 'reasons' }, entries.map(([k, v]) => h('div', { class: 'reason' }, h('span', {}, resultText(k)), h('code', {}, k), h('b', {}, fmtNum(v))))));
+  return card;
+}
+function serverCard(s) {
+  return h('section', { class: 'card' }, cardHead('服务器'), h('div', { class: 'card-body' }, h('dl', { class: 'kv' },
+    h('dt', {}, '版本'), h('dd', {}, `v${s.version}`),
+    h('dt', {}, '已运行'), h('dd', { title: fmtFull(s.started_at) }, dur(Date.now() - s.started_at)),
+    h('dt', {}, '接口限流'), h('dd', {}, `每个令牌 ${fmtNum(s.rate_limit_per_min)} 次/分钟`),
+    h('dt', {}, '队列上限'), h('dd', {}, `每台设备 ${fmtNum(s.queue_limit)} 条`),
+    h('dt', {}, '数据库'), h('dd', {}, fmtBytes(s.db_bytes)))));
+}
+
+/* 24 hourly stacked columns: delivered / failed / unconfirmed. */
+function niceMax(v) {
+  if (v <= 4) return 4;
+  const raw = v / 2, mag = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map(m => m * mag).find(s => s >= raw) * 2;
+}
+function roundTop(x, y, w, hh, r) {
+  return `M${x},${y + hh}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hh}Z`;
+}
+function chart24(series) {
+  const rows = series.map(d => ({ t: d.t, sent: d.sent, ok: d.delivered, fail: d.failed, other: Math.max(0, d.sent - d.delivered - d.failed) }));
+  const total = sum(rows.map(r => r.sent));
+  const sw = cls => h('i', { class: 'sw ' + cls });
+  const plot = h('div', { class: 'chart-plot' });
+  const tip = h('div', { class: 'chart-tip', hidden: true });
+  const table = h('details', { class: 'chart-table', open: S.tableOpen, ontoggle: e => { S.tableOpen = e.currentTarget.open; } },
+    h('summary', {}, icon('chevron', 14), '查看数据表'),
+    h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
+      h('thead', {}, h('tr', {}, ['时段', '发送', '已送达', '失败', '未确认'].map(t => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, rows.slice().reverse().map(r => h('tr', {}, h('td', {}, hourRange(r.t)), h('td', {}, r.sent), h('td', {}, r.ok), h('td', {}, r.fail), h('td', {}, r.other)))))));
+  const wrap = h('div', { class: 'chart' },
+    h('div', { class: 'legend' }, h('span', {}, sw('sw-ok'), '已送达'), h('span', {}, sw('sw-fail'), '失败'), h('span', {}, sw('sw-other'), '未确认（等待中或未送达）')),
+    plot, tip, table);
+  let active = -1, geo = null;
+
+  function draw() {
+    const W = Math.floor(plot.clientWidth - 18);
+    if (W < 200) return;
+    const H = 196, L = 34, R = 4, T = 10, B = 26, pw = W - L - R, ph = H - T - B;
+    const top = niceMax(Math.max(0, ...rows.map(r => r.ok + r.fail + r.other)));
+    const slot = pw / rows.length, bw = Math.min(24, Math.max(4, slot * 0.6));
+    const y = v => T + ph - (v / top) * ph;
+    const svg = sv('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', tabindex: 0, 'aria-label': `最近 24 小时每小时的推送数量，共 ${total} 条。用左右方向键逐小时查看。` });
+    const band = sv('rect', { class: 'band', y: T - 4, width: slot, height: ph + 4, rx: 6 });
+    svg.append(band);
+    for (const v of [0, top / 2, top]) {
+      const yy = Math.round(y(v)) + 0.5;
+      svg.append(sv('line', { class: v ? 'grid' : 'axis', x1: L, x2: W - R, y1: yy, y2: yy }));
+      svg.append(sv('text', { x: L - 8, y: yy + 3.5, 'text-anchor': 'end' }, fmtNum(v)));
+    }
+    rows.forEach((r, i) => {
+      const x = L + i * slot + (slot - bw) / 2;
+      const segs = [['seg-ok', r.ok], ['seg-fail', r.fail], ['seg-other', r.other]].filter(s => s[1] > 0);
+      let base = T + ph;
+      segs.forEach(([cls, v], k) => {
+        const gap = k ? 2 : 0;
+        const hh = Math.max(1.5, (v / top) * ph - gap);
+        const yTop = base - gap - hh;
+        svg.append(k === segs.length - 1
+          ? sv('path', { class: cls, d: roundTop(x, yTop, bw, hh, Math.min(4, hh, bw / 2)) })
+          : sv('rect', { class: cls, x, y: yTop, width: bw, height: hh }));
+        base = yTop;
+      });
+      const d = new Date(r.t);
+      if (d.getHours() % 6 === 0) svg.append(sv('text', { x: x + bw / 2, y: H - 7, 'text-anchor': 'middle' }, `${pad(d.getHours())}:00`));
+      const hit = sv('rect', { class: 'hit', x: L + i * slot, y: 0, width: slot, height: H });
+      hit.addEventListener('mouseenter', () => show(i));
+      svg.append(hit);
+    });
+    if (!total) svg.append(sv('text', { class: 'chart-empty', x: L + pw / 2, y: T + ph / 2, 'text-anchor': 'middle' }, '最近 24 小时没有推送'));
+    svg.addEventListener('mouseleave', hide);
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('focus', () => show(active < 0 ? rows.length - 1 : active));
+    svg.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const cur = active < 0 ? rows.length - 1 : active;
+      show(Math.max(0, Math.min(rows.length - 1, cur + (e.key === 'ArrowLeft' ? -1 : 1))));
+    });
+    geo = { svg, band, L, slot };
+    plot.replaceChildren(svg);
+    if (active >= 0) show(active);
+  }
+  function tipRow(cls, label, v) { return h('div', { class: 'tip-row' }, sw(cls), h('span', {}, label), h('em', {}, fmtNum(v))); }
+  function show(i) {
+    if (!geo) return;
+    active = i;
+    const r = rows[i];
+    geo.band.setAttribute('x', geo.L + i * geo.slot);
+    geo.band.classList.add('on');
+    tip.replaceChildren(h('b', {}, hourRange(r.t)), tipRow('sw-ok', '已送达', r.ok), tipRow('sw-fail', '失败', r.fail), tipRow('sw-other', '未确认', r.other),
+      h('div', { class: 'tip-total' }, h('span', {}, '发送'), h('em', {}, fmtNum(r.sent))));
+    tip.hidden = false;
+    const sr = geo.svg.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    const scale = sr.width / Number(geo.svg.getAttribute('width'));
+    const colL = sr.left - wr.left + (geo.L + i * geo.slot) * scale, colR = colL + geo.slot * scale;
+    const tw = tip.offsetWidth;
+    let left = colR + 8;
+    if (left + tw > wr.width - 4) left = colL - 8 - tw;
+    tip.style.left = `${Math.max(4, left)}px`;
+    tip.style.top = `${sr.top - wr.top + 4}px`;
+  }
+  function hide() {
+    active = -1;
+    tip.hidden = true;
+    if (geo) geo.band.classList.remove('on');
+  }
+  if (S.ro) S.ro.disconnect();
+  S.ro = new ResizeObserver(() => draw());
+  S.ro.observe(plot);
+  return wrap;
+}
+
+/* ---------------- tokens ---------------- */
+const PKG_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
+function renderTokens() {
+  const list = S.tokens;
+  const active = list.filter(t => !t.revoked_at), revoked = list.filter(t => t.revoked_at);
+  const out = [h('p', { class: 'page-intro' }, '调用接口时把令牌放在请求头 ', h('code', {}, 'Authorization: Bearer <令牌>'),
+    ' 里。完整令牌只在创建时显示一次，服务器只保存它的哈希。')];
+  if (active.some(t => t.source === 'config')) {
+    out.push(banner('', '标着“配置文件”的令牌是从 ', h('code', {}, 'config.toml'), ' 导入的。确认这里一切正常后，可以把它们从配置文件里删掉，避免明文保存。'));
+  }
+  out.push(h('section', { class: 'card' }, active.length ? h('div', { class: 'rows' }, active.map(tokenRow))
+    : empty('tokens', '还没有可用的令牌', '新建一个令牌，给脚本或服务调用推送接口。', btn('新建令牌', { icon: 'plus', kind: 'primary', onClick: createToken }))));
+  if (revoked.length) {
+    out.push(h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), `已作废的令牌（${revoked.length}）`),
+      h('section', { class: 'card' }, h('div', { class: 'rows' }, revoked.map(tokenRow)))));
+  }
+  return out;
+}
+function tokenRow(t) {
+  const now = Date.now();
+  const expired = !t.revoked_at && t.expires_at != null && t.expires_at <= now;
+  const daysLeft = t.expires_at != null ? Math.ceil((t.expires_at - now) / 86400000) : null;
+  const status = t.revoked_at ? badge('', 'ban', '已作废') : expired ? badge('bad', 'alert', '已过期') : null;
+  let expiry, expiryTone = '';
+  if (t.expires_at == null) expiry = ['永不过期'];
+  else if (expired) { expiry = ['已过期', `于 ${fmtDate(t.expires_at)}`]; expiryTone = 'bad'; }
+  else { expiry = [`${fmtDate(t.expires_at)} 到期`, `还剩 ${daysLeft} 天`]; if (daysLeft <= 7) expiryTone = 'warn'; }
+  const scope = t.packages.length
+    ? h('div', { class: 'chips' }, t.packages.slice(0, 3).map(p => h('span', { class: 'chip', title: p }, APPS[p] || p)),
+      t.packages.length > 3 ? h('span', { class: 'chip', title: t.packages.slice(3).join('\n') }, `+${t.packages.length - 3}`) : null)
+    : h('div', { class: 'cell-value' }, '全部应用', h('small', {}, '可以调用所有接口'));
+  return h('div', { class: 'row' + (t.revoked_at ? ' dim' : '') },
+    h('div', {},
+      h('div', { class: 'row-title' }, h('span', {}, t.name), status),
+      h('div', { class: 'row-meta' }, h('span', { class: 'mono' }, `${t.prefix}…`),
+        t.source === 'config' ? badge('outline', null, '配置文件') : null,
+        h('span', {}, t.revoked_at ? `作废于 ${fmtDate(t.revoked_at)}` : `创建于 ${fmtDate(t.created_at)}`))),
+    h('div', {}, h('div', { class: 'cell-label' }, '可发送的应用'), scope),
+    h('div', {}, h('div', { class: 'cell-label' }, '有效期'), h('div', { class: 'cell-value ' + expiryTone }, expiry[0], expiry[1] ? h('small', {}, expiry[1]) : null)),
+    h('div', {}, h('div', { class: 'cell-label' }, '使用情况'),
+      h('div', { class: 'cell-value' }, t.last_used_at ? `最近使用 ${ago(t.last_used_at)}` : '从未使用',
+        h('small', {}, `24 小时发送 ${fmtNum(t.sent_24h)}${t.failed_24h ? ` · 失败 ${fmtNum(t.failed_24h)}` : ''}`),
+        h('small', {}, `累计请求 ${fmtNum(t.uses)} 次`))),
+    t.revoked_at ? h('div', { class: 'row-actions' }) : h('div', { class: 'row-actions' },
+      btn('编辑', { kind: 'sm', icon: 'edit', onClick: () => editToken(t) }),
+      btn('作废', { kind: 'sm danger', onClick: () => revokeToken(t) })));
+}
+function tokenForm(t = {}) {
+  const name = h('input', { type: 'text', maxlength: 40, required: true, value: t.name || '', placeholder: '例如：监控脚本、家里的 NAS', autocomplete: 'off' });
+  const pkgs = h('textarea', { class: 'mono', rows: 3, spellcheck: 'false', placeholder: 'org.telegram.messenger\ncom.example.app', value: (t.packages || []).join('\n') });
+  const exp = h('select', {}, opt('', '永不过期'), opt('7', '7 天'), opt('30', '30 天'), opt('90', '90 天'), opt('365', '1 年'), opt('date', '指定日期…'));
+  const date = h('input', { type: 'date', min: fmtDate(Date.now() + 86400000) });
+  if (t.expires_at != null) { exp.value = 'date'; date.value = fmtDate(t.expires_at); }
+  const sync = () => { date.hidden = exp.value !== 'date'; date.required = exp.value === 'date'; };
+  exp.addEventListener('change', sync);
+  sync();
+  const el = h('div', { class: 'stack' },
+    field('名称', name),
+    field('可发送的应用', pkgs, '每行一个包名。留空表示可以以任何应用的名义发送；填了以后，这个令牌只能调用发送和撤回接口。'),
+    field('有效期', h('div', { class: 'inline' }, exp, date)));
+  function value() {
+    const packages = [...new Set(pkgs.value.split(/[\s,，]+/).map(x => x.trim()).filter(Boolean))];
+    const bad = packages.find(p => !PKG_RE.test(p));
+    if (bad) throw new Error(`包名格式不正确：${bad}`);
+    if (packages.length > 50) throw new Error('最多填 50 个包名');
+    let expires_at = null;
+    if (exp.value === 'date') {
+      const [y, m, d] = date.value.split('-').map(Number);
+      expires_at = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+      if (!(expires_at > Date.now())) throw new Error('到期日期必须晚于今天');
+    } else if (exp.value) expires_at = Date.now() + Number(exp.value) * 86400000;
+    return { name: name.value.trim(), packages, expires_at };
+  }
+  return { el, value, focus: () => setTimeout(() => name.focus(), 0) };
+}
+function curlExample(token, pkg) {
+  const body = JSON.stringify({ to: pkg || 'org.telegram.messenger', title: '你好', body: '来自 XPush 的推送' });
+  return `curl ${location.origin}/api/send \\\n  -H 'Authorization: Bearer ${token}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${body}'`;
+}
+function createToken() {
+  const f = tokenForm();
+  openDialog({
+    title: '新建令牌', body: f.el,
+    actions: [{ label: '取消' }, {
+      label: '创建', primary: true, onClick: async () => {
+        const res = await api('POST', 'tokens', f.value());
+        reload(loadTokens);
+        setTimeout(() => openDialog({
+          title: '令牌已创建', wide: true,
+          body: [banner('warn', strong('完整令牌只显示这一次。'), '关闭这个窗口后就再也看不到了，请现在复制保存。'),
+            field('令牌', codeBox(res.token, 'secret')),
+            field('调用示例', codeBox(curlExample(res.token, res.item.packages[0])))],
+          actions: [{ label: '我已保存', primary: true }],
+        }), 0);
+      },
+    }],
+  });
+  f.focus();
+}
+function editToken(t) {
+  const f = tokenForm(t);
+  openDialog({
+    title: '编辑令牌', body: f.el,
+    actions: [{ label: '取消' }, {
+      label: '保存', primary: true, onClick: async () => {
+        await api('PATCH', `tokens/${t.id}`, f.value());
+        toast('已保存');
+        reload(loadTokens);
+      },
+    }],
+  });
+}
+function revokeToken(t) {
+  confirmDialog({
+    title: '作废令牌', ok: '作废',
+    text: ['作废“', strong(t.name), '”后，用它调用接口会立即返回 401。此操作无法撤销。'],
+    onOk: async () => { await api('POST', `tokens/${t.id}/revoke`); toast('令牌已作废'); reload(loadTokens); },
+  });
+}
+
+/* ---------------- devices ---------------- */
+const DEV_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
+const wsURL = () => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+function renderDevices() {
+  const active = S.devices.filter(d => !d.revoked_at), revoked = S.devices.filter(d => d.revoked_at);
+  const out = [h('p', { class: 'page-intro' }, '每台手机用自己的设备令牌连接服务器。添加设备后，把生成的配置填到手机上的 XPush 里。')];
+  if (active.some(d => d.source === 'config')) {
+    out.push(banner('', '标着“配置文件”的设备是从 ', h('code', {}, 'config.toml'), ' 导入的。确认这里一切正常后，可以把 ', h('code', {}, '[[devices]]'), ' 从配置文件里删掉。'));
+  }
+  out.push(active.length ? h('div', { class: 'dev-grid' }, active.map(deviceCard))
+    : h('section', { class: 'card' }, empty('devices', '还没有设备', '添加一台手机，它才能收到推送。', btn('添加设备', { icon: 'plus', kind: 'primary', onClick: addDevice }))));
+  if (revoked.length) {
+    out.push(h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), `已作废的设备（${revoked.length}）`),
+      h('div', { class: 'dev-grid' }, revoked.map(deviceCard))));
+  }
+  return out;
+}
+function deviceCard(d) {
+  const now = Date.now();
+  const state = d.revoked_at ? badge('', 'ban', '已作废') : d.online ? badge('ok', 'check', '在线') : badge('warn', 'clock', '离线');
+  const conn = d.revoked_at ? `作废于 ${fmtTime(d.revoked_at)}`
+    : d.online ? `已连接 ${dur(now - d.connected_since)}` : d.last_heartbeat ? `最后心跳 ${ago(d.last_heartbeat)}` : '从未连接';
+  return h('section', { class: 'card dev' + (d.revoked_at ? ' dim' : '') },
+    h('div', { class: 'dev-head' },
+      h('div', { class: 'dev-icon' + (d.online ? ' on' : '') }, icon('devices', 22)),
+      h('div', { class: 'dev-title' }, h('b', {}, d.name || d.id), h('small', { class: 'mono' }, d.id)),
+      state),
+    h('dl', { class: 'kv' },
+      h('dt', {}, '连接'), h('dd', {}, conn),
+      h('dt', {}, '24 小时心跳'), h('dd', {}, `${fmtNum(d.heartbeats_24h)} 次`),
+      h('dt', {}, '平均心跳间隔'), h('dd', {}, fmtInterval(d.avg_interval_ms)),
+      h('dt', {}, '待送达'), h('dd', {}, `${fmtNum(d.pending)} 条`),
+      h('dt', {}, '令牌'), h('dd', {}, h('span', { class: 'mono' }, `${d.prefix}…`), d.source === 'config' ? [' ', badge('outline', null, '配置文件')] : null),
+      h('dt', {}, '添加于'), h('dd', {}, fmtDate(d.created_at))),
+    h('div', { class: 'dev-actions' },
+      btn('改名', { kind: 'sm', icon: 'edit', onClick: () => renameDevice(d) }),
+      d.revoked_at ? btn('重新启用', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) })
+        : [btn('重置令牌', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) }), btn('作废', { kind: 'sm danger', onClick: () => revokeDevice(d) })]));
+}
+function phoneConfig(token) { return `server = "${wsURL()}"\ntoken = "${token}"`; }
+function showDeviceSecret(title, res) {
+  openDialog({
+    title, wide: true,
+    body: [banner('warn', strong('设备令牌只显示这一次。'), '关闭这个窗口后就看不到了。'),
+      field('手机配置', codeBox(phoneConfig(res.token), 'secret')),
+      h('ol', { class: 'steps' },
+        h('li', {}, '在手机上打开 KernelSU 管理器 → 模块 → XPush → WebUI → 配置。'),
+        h('li', {}, '填入上面的服务器地址和设备令牌，保存后点“立即重启”。'),
+        h('li', {}, '也可以直接写进 ', h('code', {}, '/data/adb/xpush/config.toml'), '，然后重启服务。'))],
+    actions: [{ label: '我已保存', primary: true }],
+  });
+}
+function addDevice() {
+  const id = h('input', { type: 'text', required: true, maxlength: 32, class: 'mono', placeholder: '例如 mi14', autocomplete: 'off', spellcheck: 'false' });
+  const name = h('input', { type: 'text', maxlength: 40, placeholder: '例如：小米 14（可选）', autocomplete: 'off' });
+  openDialog({
+    title: '添加设备',
+    body: h('div', { class: 'stack' }, field('设备 ID', id, '字母、数字、- 和 _，以字母或数字开头，最长 32 位。创建后不能修改，发送时用它指定设备。'), field('显示名称', name)),
+    actions: [{ label: '取消' }, {
+      label: '添加', primary: true, onClick: async () => {
+        if (!DEV_RE.test(id.value.trim())) throw new Error(ERR.invalid_id);
+        const res = await api('POST', 'devices', { id: id.value.trim(), name: name.value.trim() });
+        reload(loadDevices);
+        setTimeout(() => showDeviceSecret('设备已添加', res), 0);
+      },
+    }],
+  });
+  setTimeout(() => id.focus(), 0);
+}
+function renameDevice(d) {
+  const name = h('input', { type: 'text', maxlength: 40, value: d.name, placeholder: d.id, autocomplete: 'off' });
+  openDialog({
+    title: '修改显示名称', body: field('显示名称', name, '留空则显示设备 ID。'),
+    actions: [{ label: '取消' }, { label: '保存', primary: true, onClick: async () => { await api('PATCH', `devices/${encodeURIComponent(d.id)}`, { name: name.value.trim() }); toast('已保存'); reload(loadDevices); } }],
+  });
+  setTimeout(() => name.select(), 0);
+}
+function resetDevice(d) {
+  const label = d.name || d.id;
+  confirmDialog({
+    title: d.revoked_at ? '重新启用设备' : '重置设备令牌', ok: d.revoked_at ? '生成新令牌' : '重置', danger: !d.revoked_at,
+    text: d.revoked_at ? ['将为“', strong(label), '”生成新的设备令牌并恢复使用。']
+      : ['重置后“', strong(label), '”的旧令牌立即失效，手机会断开连接，直到填入新令牌。待送达的消息会保留。'],
+    onOk: async () => {
+      const res = await api('POST', `devices/${encodeURIComponent(d.id)}/reset`);
+      reload(loadDevices);
+      setTimeout(() => showDeviceSecret(d.revoked_at ? '设备已重新启用' : '已生成新令牌', res), 0);
+    },
+  });
+}
+function revokeDevice(d) {
+  confirmDialog({
+    title: '作废设备', ok: '作废',
+    text: ['作废“', strong(d.name || d.id), '”后，手机会立即断开连接', d.pending ? `，队列里 ${d.pending} 条未送达的消息会被删除` : '', '。之后可以用“重新启用”恢复（会生成新令牌）。'],
+    onOk: async () => { await api('POST', `devices/${encodeURIComponent(d.id)}/revoke`); toast('设备已作废'); reload(loadDevices); },
+  });
+}
+
+/* ---------------- send ---------------- */
+const PKG_KEY = 'xpush.admin.pkgs';
+function recentPkgs() {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(PKG_KEY) || '[]'); } catch { /* ignore */ }
+  const seen = (S.overview ? S.overview.recent : []).map(r => r.pkg).filter(Boolean);
+  return [...new Set([...saved, ...seen])].filter(p => PKG_RE.test(p)).slice(0, 8);
+}
+function rememberPkg(p) {
+  try { localStorage.setItem(PKG_KEY, JSON.stringify([p, ...recentPkgs().filter(x => x !== p)].slice(0, 8))); } catch { /* ignore */ }
+}
+function sendPayload(f, cancel) {
+  const b = { to: f.to.trim() };
+  if (cancel) b.collapse_id = f.collapse_id;
+  else {
+    b.title = f.title;
+    for (const k of ['body', 'link', 'channel', 'collapse_id', 'icon', 'small_icon', 'importance']) if (f[k]) b[k] = f[k];
+    if (f.ttl) b.ttl = Number(f.ttl);
+  }
+  if (f.user_id && f.user_id !== '0') b.user_id = Number(f.user_id);
+  if (f.device) b.device = f.device;
+  return b;
+}
+function curlFor(f) {
+  const json = JSON.stringify(sendPayload({ ...f, to: f.to || 'org.telegram.messenger', title: f.title || '标题' }, false)).replace(/'/g, `'\\''`);
+  return `curl ${location.origin}/api/send \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d '${json}'`;
+}
+function renderSend() {
+  const f = S.sendForm || (S.sendForm = {
+    to: recentPkgs()[0] || '', title: '测试通知', body: '来自 XPush 管理后台的测试推送', link: '', device: '', importance: '',
+    channel: '', collapse_id: '', icon: '', small_icon: '', ttl: '', user_id: '0', more: false,
+  });
+  const devs = S.devices.filter(d => !d.revoked_at);
+  if (f.device && !devs.some(d => d.id === f.device)) f.device = '';
+  for (const k of ['icon', 'small_icon']) if (f[k] && !S.icons.some(i => i.name === f[k])) f[k] = '';
+  const ctl = {};
+  const bind = (key, el) => {
+    ctl[key] = el;
+    el.value = f[key];
+    const on = () => { f[key] = el.value; update(); };
+    el.addEventListener('input', on);
+    el.addEventListener('change', on);
+    return el;
+  };
+  const pkgList = h('datalist', { id: 'pkg-list' }, [...new Set([...recentPkgs(), ...Object.keys(APPS)])].map(p => opt(p, APPS[p] || '')));
+  const to = bind('to', h('input', { type: 'text', list: 'pkg-list', required: true, class: 'mono', placeholder: 'org.telegram.messenger', autocomplete: 'off', spellcheck: 'false' }));
+  const chips = h('div', { class: 'chips' }, recentPkgs().slice(0, 6).map(p => h('button', {
+    type: 'button', class: 'chip', title: p, onclick: () => { to.value = p; f.to = p; update(); },
+  }, APPS[p] || p)));
+  const title = bind('title', h('input', { type: 'text', maxlength: 256, required: true }));
+  const body = bind('body', h('textarea', { rows: 3, maxlength: 4096 }));
+  const link = bind('link', h('input', { type: 'text', maxlength: 2048, placeholder: '例如 tg://resolve?domain=telegram，留空打开应用首页', spellcheck: 'false' }));
+  const device = bind('device', h('select', {}, opt('', '全部设备'), devs.map(d => opt(d.id, d.name ? `${d.name}（${d.id}）` : d.id))));
+  const importance = bind('importance', h('select', {}, opt('', '高（默认，弹出横幅）'), opt('default', '默认（不弹出）'), opt('low', '低（静默）')));
+  const channel = bind('channel', h('input', { type: 'text', maxlength: 40, placeholder: '推送' }));
+  const collapse = bind('collapse_id', h('input', { type: 'text', maxlength: 64, class: 'mono', placeholder: '例如 cpu-alert', spellcheck: 'false' }));
+  const iconOpts = () => [opt('', '不使用'), S.icons.map(i => opt(i.name, i.name))];
+  const bigIcon = bind('icon', h('select', {}, iconOpts()));
+  const smallIcon = bind('small_icon', h('select', {}, iconOpts()));
+  const ttl = bind('ttl', h('select', {}, opt('', '7 天（默认）'), opt('600', '10 分钟'), opt('3600', '1 小时'), opt('86400', '1 天'), opt('2592000', '30 天')));
+  const user = bind('user_id', h('select', {}, opt('0', '主用户'), opt('999', '应用分身（999）')));
+  const more = h('details', { class: 'more', open: f.more, ontoggle: e => { f.more = e.currentTarget.open; } },
+    h('summary', {}, icon('chevron', 14), '更多选项'),
+    h('div', { class: 'form-grid' },
+      field('发送到', device), field('重要性', importance, '只在第一次创建该类别时生效。'),
+      field('通知类别', channel), field('替换标识', collapse, '相同标识的新通知会替换旧通知；撤回也靠它。'),
+      field('大图标', bigIcon), field('小图标', smallIcon, '只取透明通道，应为单色剪影。'),
+      field('离线保留', ttl), field('用户', user)));
+  const sendBtn = h('button', { type: 'submit', class: 'btn primary' }, icon('send', 16), '发送');
+  const cancelBtn = h('button', { type: 'button', class: 'btn', title: '撤回带有同一替换标识的通知' }, icon('undo', 16), '撤回');
+  const formErr = h('p', { class: 'form-error', role: 'alert', hidden: true });
+  const form = h('form', { class: 'card card-body stack', novalidate: true },
+    field('以哪个应用的名义显示', to, '填包名。通知会用这个应用的名字和图标显示，点按打开它。'), chips.childNodes.length ? chips : null,
+    field('标题', title), field('正文', body), field('点按后打开（可选）', link), more, formErr,
+    h('div', { class: 'form-actions' }, sendBtn, cancelBtn));
+
+  // Right column: live preview, curl, result.
+  const pvApp = h('span', { class: 'notif-app' }), pvName = h('span', {}), pvTitle = h('div', { class: 'notif-title' }), pvBody = h('div', { class: 'notif-body' });
+  const pvIcon = h('img', { class: 'notif-icon', alt: '', hidden: true });
+  const preview = h('div', { class: 'notif' }, h('div', { class: 'notif-main' }, h('div', { class: 'notif-top' }, pvApp, pvName, h('span', {}, '· 现在')), pvTitle, pvBody), pvIcon);
+  const curl = codeBox('');
+  const result = h('div', { class: 'card-body' });
+  const resultCard = h('section', { class: 'card', hidden: true }, cardHead('发送结果'), result);
+  function update() {
+    const pkg = f.to.trim();
+    pvName.textContent = pkg ? appName(pkg) : '应用名称';
+    pvApp.textContent = (pvName.textContent[0] || 'X').toUpperCase();
+    pvTitle.textContent = f.title || '标题';
+    pvBody.textContent = f.body;
+    pvBody.hidden = !f.body;
+    const ic = f.icon && S.icons.find(i => i.name === f.icon);
+    if (ic) iconURL(ic.name, ic.sha).then(u => { pvIcon.src = u; pvIcon.hidden = false; }).catch(() => {});
+    else pvIcon.hidden = true;
+    curl.set(curlFor(f));
+    cancelBtn.disabled = !f.collapse_id;
+  }
+  function check(cancel) {
+    if (!PKG_RE.test(f.to.trim())) return ERR.invalid_to + '，例如 org.telegram.messenger';
+    if (cancel) return f.collapse_id ? '' : '撤回需要先在“更多选项”里填写替换标识';
+    return f.title.trim() ? '' : '标题不能为空';
+  }
+  async function submit(cancel) {
+    const msg = check(cancel);
+    formErr.textContent = msg; formErr.hidden = !msg;
+    if (msg) { if (!cancel && !f.title.trim()) title.focus(); else to.focus(); return; }
+    const b = cancel ? cancelBtn : sendBtn;
+    setBusy(b, true);
+    try {
+      const res = await api('POST', cancel ? 'cancel' : 'send', sendPayload(f, cancel));
+      rememberPkg(f.to.trim());
+      track(res, cancel);
+    } catch (e) {
+      formErr.textContent = errText(e); formErr.hidden = false;
+    } finally {
+      setBusy(b, false);
+      cancelBtn.disabled = !f.collapse_id;
+    }
+  }
+  form.addEventListener('submit', e => { e.preventDefault(); submit(false); });
+  cancelBtn.addEventListener('click', () => submit(true));
+
+  async function track(res, cancel) {
+    const my = ++S.track;
+    const entries = Object.entries(res.seqs || {});
+    resultCard.hidden = false;
+    const rows = entries.map(([dev, seq]) => {
+      const d = S.devices.find(x => x.id === dev);
+      const slot = h('span', {}, badge('warn', 'clock', '等待送达'));
+      return { dev, seq, slot, done: false, el: h('div', { class: 'result-row' }, icon(cancel ? 'undo' : 'send', 16),
+        h('div', { class: 'grow' }, h('b', {}, d && d.name ? d.name : dev), h('small', {}, `${cancel ? '撤回' : '消息'} #${seq} · ${fmtClock(Date.now())}`)), slot) };
+    });
+    result.replaceChildren(...rows.map(r => r.el));
+    if (!rows.length) result.replaceChildren(h('p', { class: 'muted' }, '没有发往任何设备。'));
+    const deadline = Date.now() + 20000;
+    while (rows.some(r => !r.done) && Date.now() < deadline) {
+      await sleep(1500);
+      if (S.track !== my || S.page !== 'send') return;
+      let o;
+      try { o = await api('GET', 'overview'); } catch { continue; }
+      S.overview = o;
+      for (const r of rows) {
+        const it = o.recent.find(x => x.device === r.dev && x.seq === r.seq);
+        if (it && it.state !== 'pending') { r.done = true; r.slot.replaceChildren(stateBadge(it, cancel)); }
+      }
+    }
+    for (const r of rows) {
+      if (r.done) continue;
+      const d = S.overview && S.overview.devices.find(x => x.id === r.dev);
+      r.slot.replaceChildren(badge('warn', 'clock', d && !d.online ? '设备离线，上线后送达' : '仍在队列中'));
+    }
+  }
+  update();
+  return h('div', { class: 'send' }, form,
+    h('div', { class: 'send-side' },
+      h('section', { class: 'card' }, cardHead('通知预览', '示意，实际样式取决于手机'), h('div', { class: 'card-body notif-wrap' }, preview)),
+      resultCard,
+      h('section', { class: 'card' }, cardHead('用命令行发送'), h('div', { class: 'card-body stack' }, curl,
+        h('span', { class: 'field-hint' }, '把 ', h('code', {}, '<API_TOKEN>'), ' 换成“令牌”页里创建的令牌。'))),
+      pkgList));
+}
+
+/* ---------------- icons ---------------- */
+const ICON_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+function renderIcons() {
+  return [uploadCard(), S.icons.length
+    ? h('div', { class: 'icon-grid' }, S.icons.map(iconTile))
+    : h('section', { class: 'card' }, empty('icons', '还没有图标', '上传后，发送时在 icon 或 small_icon 字段里填图标名即可。'))];
+}
+function iconTile(i) {
+  return h('section', { class: 'card icon-tile' },
+    h('div', { class: 'icon-prev' }, iconImg(i)),
+    h('div', {}, h('div', { class: 'icon-name', title: i.name }, i.name), h('div', { class: 'icon-meta' }, `${i.width}×${i.height} · ${fmtBytes(i.bytes)}`)),
+    h('div', { class: 'icon-actions' },
+      btn('复制名称', { kind: 'sm', icon: 'copy', onClick: () => copy(i.name, '已复制图标名') }),
+      btn('删除', { kind: 'sm danger', onClick: () => deleteIcon(i) })));
+}
+function uploadCard() {
+  let blob = null;
+  const input = h('input', { type: 'file', accept: 'image/png', class: 'sr-only' });
+  const prev = h('img', { alt: '', hidden: true });
+  const dropText = h('b', {}, '拖入 PNG，或点击选择');
+  const dropSub = h('small', {}, '不超过 64 KB，宽高不超过 512 像素');
+  const dropIcon = icon('upload', 22);
+  const drop = h('label', { class: 'drop' }, input, dropIcon, prev, dropText, dropSub);
+  const name = h('input', { type: 'text', class: 'mono', maxlength: 64, placeholder: '例如 server-alert', spellcheck: 'false', autocomplete: 'off' });
+  const note = h('span', { class: 'field-hint' }, '字母、数字、. _ -，最长 64 位。');
+  const err = h('p', { class: 'form-error', role: 'alert', hidden: true });
+  const up = btn('上传', { icon: 'upload', kind: 'primary', disabled: true });
+  const fail = msg => { err.textContent = msg; err.hidden = !msg; };
+  const syncName = () => {
+    const n = name.value.trim(), exists = S.icons.some(i => i.name === n);
+    note.textContent = exists ? '已有同名图标，上传后会替换它。' : '字母、数字、. _ -，最长 64 位。';
+    up.disabled = !blob || !n;
+  };
+  name.addEventListener('input', syncName);
+  async function pick(file) {
+    fail('');
+    blob = null; prev.hidden = true; dropIcon.hidden = false;
+    if (!file) return syncName();
+    if (file.size > 65536) return fail(ERR.too_large), syncName();
+    const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    if (![137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => head[i] === b)) return fail('只能上传 PNG 图片'), syncName();
+    let w = 0, hh = 0;
+    try { const bmp = await createImageBitmap(file); w = bmp.width; hh = bmp.height; bmp.close(); } catch { return fail(ERR.invalid_png), syncName(); }
+    if (w > 512 || hh > 512) return fail(`图片是 ${w}×${hh}，宽高不能超过 512 像素`), syncName();
+    blob = file;
+    if (prev.src) URL.revokeObjectURL(prev.src);
+    prev.src = URL.createObjectURL(file); prev.hidden = false; dropIcon.hidden = true;
+    dropText.textContent = file.name; dropSub.textContent = `${w}×${hh} · ${fmtBytes(file.size)} · 点击更换`;
+    if (!name.value.trim()) name.value = file.name.replace(/\.png$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 64);
+    syncName();
+  }
+  input.addEventListener('change', () => pick(input.files[0]));
+  drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files[0]); });
+  up.addEventListener('click', async () => {
+    const n = name.value.trim();
+    if (!ICON_RE.test(n) || n === '.' || n === '..') return fail(ERR.invalid_icon_name);
+    fail(''); setBusy(up, true);
+    try {
+      await api('PUT', 'icons/' + encodeURIComponent(n), blob);
+      toast('图标已上传');
+      await reload(loadIcons);
+    } catch (e) { fail(errText(e)); } finally { setBusy(up, false); }
+  });
+  return h('section', { class: 'card' }, cardHead('上传图标'), h('div', { class: 'card-body upload' }, drop,
+    h('div', { class: 'stack' }, field('图标名', name), note, err, h('div', { class: 'form-actions' }, up),
+      h('span', { class: 'field-hint' }, '大图标（icon）显示在通知右侧；小图标（small_icon）显示在状态栏，只使用透明通道。'))));
+}
+function deleteIcon(i) {
+  confirmDialog({
+    title: '删除图标', ok: '删除',
+    text: ['删除图标“', strong(i.name), '”？之后用这个名字发送会报“图标不存在”。已经在队列里的消息不受影响。'],
+    onOk: async () => { await api('DELETE', 'icons/' + encodeURIComponent(i.name)); toast('图标已删除'); reload(loadIcons); },
+  });
+}
+
+boot();
