@@ -29,6 +29,7 @@ type packageOffer struct {
 type packageLink struct {
 	transfer              sync.Mutex // Serialize requests for this link, including the HTTP write.
 	device, server, token string
+	pin                   *string
 	created, expires      time.Time
 	downloads             int
 }
@@ -38,7 +39,7 @@ type packageLinks struct {
 	byHash map[string]*packageLink
 }
 
-func (links *packageLinks) issue(device, server, token, version string, now time.Time) *packageOffer {
+func (links *packageLinks) issue(device, server, token, version string, pin *string, now time.Time) *packageOffer {
 	var secret [32]byte
 	rand.Read(secret[:])
 	key := base64.RawURLEncoding.EncodeToString(secret[:])
@@ -57,16 +58,16 @@ func (links *packageLinks) issue(device, server, token, version string, now time
 		}
 		delete(links.byHash, oldest)
 	}
-	links.byHash[config.Digest(key)] = &packageLink{device: device, server: server, token: token, created: now, expires: expires}
+	links.byHash[config.Digest(key)] = &packageLink{device: device, server: server, token: token, pin: pin, created: now, expires: expires}
 	return &packageOffer{URL: "/pkg/" + key, ExpiresAt: expires.UnixMilli(), Version: version}
 }
 
-func (s *Server) offerPackage(r *http.Request, device, token string) *packageOffer {
+func (s *Server) offerPackage(r *http.Request, device, token string, pin *string) *packageOffer {
 	module := s.moduleTemplate()
 	if module == nil {
 		return nil
 	}
-	offer := s.links.issue(device, "wss://"+r.Host+"/ws", token, module.info.Version, time.Now())
+	offer := s.links.issue(device, "wss://"+r.Host+"/ws", token, module.info.Version, pin, time.Now())
 	s.log.Info("package_link_created", "device", device, "expires_at", offer.ExpiresAt)
 	return offer
 }
@@ -164,7 +165,7 @@ func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request) {
 		packageError(w, r, 503, "服务器上没有可用的模块模板。")
 		return
 	}
-	data, err := module.build(link.server, link.token, s.directValue(s.cfg.Pin), time.Now())
+	data, err := module.build(link.server, link.token, link.pin, time.Now())
 	if err != nil {
 		s.log.Warn("module_template_invalid")
 		packageError(w, r, 503, "服务器上没有可用的模块模板。")

@@ -577,15 +577,22 @@ function failuresCard(f) {
   else card.append(h('div', { class: 'reasons' }, entries.map(([k, v]) => h('div', { class: 'reason' }, h('span', {}, resultText(k)), h('code', {}, k), h('b', {}, fmtNum(v))))));
   return card;
 }
+const accessErrors = {
+  unknown_certificate: '从这个地址看到的证书既不是本服务的，也不是公共 CA 签发的有效证书，手机无法校验。请改用服务器 IP 地址打开后台，或检查反代的证书。',
+  tls13_required: '这个地址不支持 TLS 1.3，手机无法连接。请在反代上开启 TLS 1.3。',
+};
+const fallbackNote = '未能连回本地址确认证书，按地址类型判断';
 function serverCard(s) {
+  const access = S.server.access;
+  const address = access.error ? accessErrors[access.error]
+    : access.tls === 'pinned' ? '直连（自签证书，按公钥指纹校验）' : '经反代（公共证书）';
   return h('section', { class: 'card' }, cardHead('服务器'), h('div', { class: 'card-body' }, h('dl', { class: 'kv' },
-    h('dt', {}, '模式'), h('dd', {}, S.server.mode === 'proxy' ? '反代' : '直连'),
+    h('dt', {}, '当前地址'), h('dd', {}, address, !access.checked && h('small', { class: 'fingerprint-hint' }, fallbackNote)),
     h('dt', {}, '版本'), h('dd', {}, `v${S.server.version}`),
-    S.server.pin && [
-      h('dt', {}, '公钥指纹（pin）'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.pin),
-        btn('复制', { kind: 'sm', icon: 'copy', onClick: () => copy(S.server.pin, '已复制公钥指纹') })),
-      h('dt', {}, '证书指纹'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.cert_sha256),
-        h('small', { class: 'fingerprint-hint' }, '可与浏览器证书详情中的 SHA-256 指纹核对。'))],
+    h('dt', {}, '公钥指纹（pin）'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.pin),
+      btn('复制', { kind: 'sm', icon: 'copy', onClick: () => copy(S.server.pin, '已复制公钥指纹') })),
+    h('dt', {}, '证书指纹'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.cert_sha256),
+      h('small', { class: 'fingerprint-hint' }, '直连时可与浏览器证书详情中的 SHA-256 指纹核对。')),
     h('dt', {}, '已运行'), h('dd', { title: fmtFull(s.started_at) }, dur(Date.now() - s.started_at)),
     h('dt', {}, '接口限流'), h('dd', {}, `每个令牌 ${fmtNum(s.rate_limit_per_min)} 次/分钟`),
     h('dt', {}, '队列上限'), h('dd', {}, `每台设备 ${fmtNum(s.queue_limit)} 条`),
@@ -908,10 +915,10 @@ function tokenForm(t = {}) {
 }
 function curlEndpoint() {
   const url = location.origin + '/api/send';
-  return S.server.pin ? `${url} -k --pinnedpubkey '${S.server.pin}'` : url;
+  return S.server.access.tls === 'pinned' ? `${url} -k --pinnedpubkey '${S.server.pin}'` : url;
 }
 function curlHint() {
-  return S.server.pin ? '自签证书没有 CA 可校验：-k 跳过 CA 校验，--pinnedpubkey 只认这台服务器的公钥，两者一起用。' : '';
+  return S.server.access.tls === 'pinned' ? '自签证书没有 CA 可校验：-k 跳过 CA 校验，--pinnedpubkey 只认这台服务器的公钥，两者一起用。' : '';
 }
 function curlExample(token, pkg) {
   const body = JSON.stringify({ to: pkg || DEFAULT_PKG, title: '你好', body: '来自 XPush 的推送' });
@@ -1009,7 +1016,7 @@ function manualSteps(token, pin) {
       h('li', {}, '按上面的配置填写各项，保存后点“立即重启”。'),
       h('li', {}, '也可以直接写进 ', h('code', {}, '/data/adb/xpush/config.toml'), '，然后重启服务。'))];
 }
-function packagePanel(pkg) {
+function packagePanel(pkg, access) {
   const url = new URL(pkg.url, location.origin).href;
   const left = h('span', {});
   const tick = () => {
@@ -1022,20 +1029,29 @@ function packagePanel(pkg) {
   return h('div', { class: 'pkg' },
     h('div', { class: 'pkg-qr' }, qrSVG(url)),
     h('div', { class: 'stack pkg-main' },
+      h('p', {}, access.tls === 'pinned' ? '直连：已写入服务器公钥指纹' : '经反代：使用公共证书'),
+      !access.checked && h('p', { class: 'field-hint' }, fallbackNote),
       h('ol', { class: 'steps' },
         h('li', {}, '用手机扫二维码下载安装包', pkg.version ? `（${pkg.version}）` : '', '；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
         h('li', {}, '打开 KernelSU 管理器 → 模块 → 从本地安装，选中刚下载的 zip。'),
         h('li', {}, '首次安装的手机重启后开始推送；已经装过 XPush 的手机装完立即改用新令牌。')),
-      S.server.pin && h('p', { class: 'field-hint' }, '请用 Chrome、Firefox 等浏览器打开下载链接。微信等应用内置浏览器可能无法从自签证书的网站下载。'),
+      access.tls === 'pinned' && h('p', { class: 'field-hint' }, '请用 Chrome、Firefox 等浏览器打开下载链接。微信等应用内置浏览器可能无法从自签证书的网站下载。'),
       h('div', { class: 'form-actions' },
         h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
         btn('复制链接', { icon: 'copy', onClick: () => copy(url, '已复制下载链接') })),
       h('p', { class: 'field-hint' }, left, ' 安装包里含有设备令牌，装好后请删掉手机“下载”目录里的这个文件。')));
 }
 function showDeviceSecret(title, res) {
-  const body = res.package
-    ? [packagePanel(res.package), h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), '不用安装包，手动配置'), h('div', { class: 'stack' }, manualSteps(res.token, res.server_pin)))]
-    : [banner('warn', strong('设备令牌只显示这一次。'), '关闭这个窗口后就看不到了。'), ...manualSteps(res.token, res.server_pin)];
+  const { access } = res;
+  const steps = manualSteps(res.token, access.tls === 'pinned' ? res.server_pin : null);
+  const body = [];
+  if (res.package || access.error) {
+    body.push(access.error ? banner('warn', accessErrors[access.error]) : packagePanel(res.package, access),
+      h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), '不用安装包，手动配置'), h('div', { class: 'stack' }, steps)));
+  } else {
+    body.push(banner('warn', strong('设备令牌只显示这一次。'), '关闭这个窗口后就看不到了。'),
+      !access.checked && h('p', { class: 'field-hint' }, fallbackNote), ...steps);
+  }
   openDialog({ title, wide: true, body, actions: [{ label: '完成', primary: true }] });
 }
 function addDevice() {

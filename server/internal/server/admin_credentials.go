@@ -220,6 +220,10 @@ func (s *Server) adminDevices(w http.ResponseWriter, r *http.Request, rt adminRo
 
 func (s *Server) changeDevice(r *http.Request, rt adminRoute, name string, creating bool) (any, error) {
 	ctx := r.Context()
+	var access accessResult
+	if creating || rt.endpoint == "devices/reset" {
+		access = s.accessTLS(ctx, r.Host)
+	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	id := rt.key
@@ -277,11 +281,20 @@ func (s *Server) changeDevice(r *http.Request, rt adminRoute, name string, creat
 	}
 	out.Item = list[0]
 	if out.Secret != "" {
+		var pin *string
+		if access.TLS != nil && *access.TLS == "pinned" {
+			pin = new(s.cfg.Pin)
+		}
+		var offer *packageOffer
+		if access.Error == nil {
+			offer = s.offerPackage(r, id, out.Secret, pin)
+		}
 		return struct {
 			mutation
+			Access    accessResult  `json:"access"`
 			ServerPin *string       `json:"server_pin"`
 			Package   *packageOffer `json:"package"`
-		}{out, s.directValue(s.cfg.Pin), s.offerPackage(r, id, out.Secret)}, nil
+		}{out, access, pin, offer}, nil
 	}
 	return out, nil
 }

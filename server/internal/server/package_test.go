@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"xpush/server/internal/config"
+	"xpush/server/internal/tlsidentity"
 )
 
 const properties = "id=xpush\r\nversion=v0.2.3\r\nversionCode=6\r\n"
@@ -99,12 +101,8 @@ func issueForTest(t *testing.T, a *adminClient, path, body, origin string) (stri
 		t.Fatal("missing server_pin")
 	}
 	pin := decode[*string](t, result.ServerPin)
-	if a.app.cfg.Mode == "direct" {
-		if pin == nil || *pin != a.app.cfg.Pin {
-			t.Fatal("wrong device pin")
-		}
-	} else if pin != nil {
-		t.Fatal("unexpected device pin")
+	if pin != nil {
+		t.Fatal("unexpected device pin for unreachable domain")
 	}
 	p := decode[*packageOffer](t, result.Package)
 	if p != nil {
@@ -295,7 +293,7 @@ func TestPackageRetriesAndExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &Server{cfg: config.Config{ModulePath: path}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 		issue := func() string {
-			return s.links.issue("old./设备", "wss://example/ws", token(), "v0.2.3", time.Now()).URL
+			return s.links.issue("old./设备", "wss://example/ws", token(), "v0.2.3", nil, time.Now()).URL
 		}
 		p := issue()
 		download(t, s, "POST", p, 405)
@@ -384,7 +382,7 @@ func TestPackageCapacityAndCleanup(t *testing.T) {
 	var keys []string
 	for i := range 1001 {
 		at := now.Add(time.Duration(i-1000) * time.Millisecond)
-		p := a.app.links.issue(strconv.Itoa(i), "", token(), "test", at)
+		p := a.app.links.issue(strconv.Itoa(i), "", token(), "test", nil, at)
 		keys = append(keys, config.Digest(strings.TrimPrefix(p.URL, "/pkg/")))
 	}
 	links := a.app.links.byHash
@@ -437,40 +435,91 @@ func TestBuiltinAndDataTemplateSwitch(t *testing.T) {
 }
 
 func TestServerInfoAndDevicePin(t *testing.T) {
+	until := time.Now().Add(time.Hour)
+	root := probeCert(t, nil, true, until)
+	proxy := probeCert(t, &root, false, until)
+	own := probeCert(t, nil, false, until)
+	pin := tlsidentity.Pin(own.Leaf)
+	fingerprint := tlsidentity.Fingerprint(own.Leaf)
+	routes := map[string]*tls.Config{
+		"push.example:443":  probeEndpoint(proxy, tls.VersionTLS13),
+		"192.0.2.1:8443":    probeEndpoint(own, tls.VersionTLS13),
+		"alias.example:443": probeEndpoint(proxy, tls.VersionTLS13),
+		"push.example:8443": probeEndpoint(proxy, tls.VersionTLS12),
+	}
 	for _, mode := range []string{"direct", "proxy"} {
 		t.Run(mode, func(t *testing.T) {
 			a := packageAdmin(t)
 			a.app.cfg.Mode = mode
-			a.app.cfg.Pin = "sha256//" + strings.Repeat("A", 43) + "="
-			a.app.cfg.CertSHA256 = strings.Repeat("AB:", 31) + "AB"
+			a.app.cfg.Pin, a.app.cfg.CertSHA256 = pin, fingerprint
+			withProbeRoots(a.app, root)
+			a.app.dialContext = probeRoutes(routes)
 			a.call(t, "GET", "/admin/api/server", "", 401)
 			a.signIn(t)
-			got := decode[map[string]*string](t, a.call(t, "GET", "/admin/api/server", "", 200).Body.Bytes())
-			if len(got) != 4 || got["mode"] == nil || *got["mode"] != mode || got["version"] == nil || *got["version"] != "0.4.0" {
-				t.Fatal("wrong server metadata")
-			}
-			for key, want := range map[string]string{"pin": a.app.cfg.Pin, "cert_sha256": a.app.cfg.CertSHA256} {
-				value, ok := got[key]
-				if !ok || (mode == "direct" && (value == nil || *value != want)) || (mode == "proxy" && value != nil) {
-					t.Fatal("wrong", key)
-				}
-			}
 			data := moduleZIP(t, properties)
 			writeModule(t, a.app.cfg.ModulePath, data, time.Now())
-			pin := ""
-			if mode == "direct" {
-				pin = a.app.cfg.Pin
-			}
-			for _, path := range []string{"/admin/api/devices", "/admin/api/devices/phone/reset"} {
-				body := ""
-				if path == "/admin/api/devices" {
-					body = `{"id":"phone"}`
+			for i, tc := range []struct {
+				host, kind, failure string
+			}{
+				{"push.example", "ca", ""}, {"192.0.2.1:8443", "pinned", ""},
+				{"alias.example", "", "unknown_certificate"}, {"push.example:8443", "", "tls13_required"},
+			} {
+				atHost := func(r *http.Request) {
+					r.Host = tc.host
+					r.Header.Set("Origin", "https://"+r.Host)
 				}
-				token, p := issueForTest(t, a, path, body, "https")
-				if p == nil {
-					t.Fatal("missing package")
+				info := decode[struct {
+					Version, Mode, Pin string
+					Cert               string `json:"cert_sha256"`
+					Access             json.RawMessage
+				}](t, a.call(t, "GET", "/admin/api/server", "", 200, atHost).Body.Bytes())
+				if info.Version != Version || info.Mode != mode || info.Pin != pin || info.Cert != fingerprint {
+					t.Fatal("wrong server metadata")
 				}
-				checkPackage(t, download(t, a.app, "GET", p.URL, 200), data, "phone", "wss://push.example:8443/ws", token, pin)
+				checkAccess(t, info.Access, tc.kind, true, tc.failure)
+
+				id := fmt.Sprintf("phone%d", i)
+				var previousToken string
+				for _, reset := range []bool{false, true} {
+					path, body, status := "/admin/api/devices", fmt.Sprintf(`{"id":%q}`, id), 201
+					if reset {
+						path, body, status = path+"/"+id+"/reset", "", 200
+					}
+					device := decode[struct {
+						Token           string
+						ServerPin       json.RawMessage `json:"server_pin"`
+						Access, Package json.RawMessage
+					}](t, a.call(t, "POST", path, body, status, atHost).Body.Bytes())
+					if len(device.Token) != 64 || previousToken == device.Token || a.app.auth.Devices[config.Digest(device.Token)] != id {
+						t.Fatal("expected a fresh working device token")
+					}
+					previousToken = device.Token
+					checkAccess(t, device.Access, tc.kind, true, tc.failure)
+					serverPin := decode[*string](t, device.ServerPin)
+					expectedPin := ""
+					if tc.kind == "pinned" {
+						expectedPin = pin
+						if serverPin == nil || *serverPin != pin {
+							t.Fatal("missing device pin")
+						}
+					} else if serverPin != nil {
+						t.Fatal("unexpected device pin")
+					}
+					offer := decode[*packageOffer](t, device.Package)
+					if tc.failure != "" {
+						if offer != nil {
+							t.Fatal("offered package for unusable address")
+						}
+						continue
+					}
+					if offer == nil {
+						t.Fatal("missing package")
+					}
+					// A download must use the pin captured at issuance.
+					a.app.cfg.Pin = ""
+					checkPackage(t, download(t, a.app, "GET", offer.URL, 200), data, id, "wss://"+tc.host+"/ws", device.Token, expectedPin)
+					a.app.cfg.Pin = pin
+				}
 			}
 		})
 	}

@@ -1,5 +1,5 @@
 listen = ":8443"
-# direct：手机通过公钥指纹直连；proxy：手机通过持有公共 CA 证书的反代连接。
+# 是否在反代后面：proxy 时信任反代传来的 X-Real-IP。
 # 两种模式均使用 HTTPS。非空的 XPUSH_MODE 会覆盖此项。
 mode = "direct"
 rate_limit_per_min = 120

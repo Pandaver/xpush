@@ -17,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"xpush/server/internal/config"
 	"xpush/server/internal/store"
 )
 
@@ -206,7 +205,10 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	case "send", "cancel":
 		s.enqueue(w, r, rt.endpoint == "cancel", store.TokenAuth{})
 	case "server":
-		reply(w, 200, map[string]any{"version": Version, "mode": s.cfg.Mode, "pin": s.directValue(s.cfg.Pin), "cert_sha256": s.directValue(s.cfg.CertSHA256)})
+		reply(w, 200, map[string]any{
+			"version": Version, "mode": s.cfg.Mode, "pin": s.cfg.Pin,
+			"cert_sha256": s.cfg.CertSHA256, "access": s.accessTLS(r.Context(), r.Host),
+		})
 	case "overview":
 		s.overview(w, r)
 	case "module":
@@ -222,13 +224,6 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	case "icons", "icon":
 		s.adminIcons(w, r, rt)
 	}
-}
-
-func (s *Server) directValue(value string) *string {
-	if s.cfg.Mode == config.ModeDirect {
-		return &value
-	}
-	return nil
 }
 
 func (s *Server) requireSession(w http.ResponseWriter, r *http.Request, tag string) bool {

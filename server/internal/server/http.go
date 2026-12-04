@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"math"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -61,10 +63,16 @@ type Server struct {
 	slotsMu    sync.Mutex
 	slots      map[string]*slot
 	wsHandlers sync.WaitGroup
+
+	dialContext func(context.Context, string, string) (net.Conn, error)
+	rootPool    func() (*x509.CertPool, error)
+	accessCache accessCache
 }
 
 func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 	s := &Server{db: db, log: log, started: time.Now(), hits: map[int64][]time.Time{}, slots: map[string]*slot{}}
+	s.dialContext = (&net.Dialer{}).DialContext
+	s.rootPool = x509.SystemCertPool
 	ctx := context.Background()
 	encoded, source := c.AdminPasswordHash, "config"
 	var err error

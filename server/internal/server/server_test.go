@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -65,6 +66,9 @@ func setupWithHash(t *testing.T, rate int, hash string) *fixture {
 	f.app, err = New(db, c, slog.New(slog.NewJSONHandler(f.logs, nil)))
 	if err != nil {
 		t.Fatal(err)
+	}
+	f.app.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("probe connection refused")
 	}
 	f.http = httptest.NewServer(f.app)
 	t.Cleanup(f.app.WaitConnections)
