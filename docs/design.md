@@ -40,7 +40,7 @@
 - 配置 `/data/config.toml`（可省略，省略时全部取默认值；仓库只放 `config.example.toml`）：
   ```toml
   listen = ":8443"
-  mode = "direct"                   # direct：直连；proxy：在 nginx 等反代后面。环境变量 XPUSH_MODE 优先
+  mode = "direct"                   # proxy：在反代后面，信任 X-Real-IP。环境变量 XPUSH_MODE 优先
   rate_limit_per_min = 120          # 每个 api token
   queue_limit = 1000                # 每台设备未确认消息上限，超出丢最旧的并记日志
   # 可选：首次导入的凭据（推荐在后台创建）
@@ -49,7 +49,8 @@
   ```
 - **只提供 HTTPS**（TLS 1.2+，Go 默认会话恢复，TCP keepalive 关闭）。证书和私钥为数据目录的 `tls.crt`、`tls.key`：两者都不存在时生成 ECDSA P-256 自签证书（有效期 100 年）；只有一个、无法解析或不匹配时拒绝启动，绝不覆盖。
 - **pin**：叶子证书 SubjectPublicKeyInfo（DER）的 SHA-256，写作 `sha256//<base64>`，与 `curl --pinnedpubkey` 相同。`xpush-server show-pin` 输出它，启动日志和后台概览也会显示。
-- **两种模式**：`direct`（默认）下服务直接暴露在公网，忽略 `X-Real-IP`，安装包写入 pin；`proxy` 下前面有持正式证书的反代（反代到 `https://127.0.0.1:<端口>`），信任单个 `X-Real-IP`，安装包不写 pin。
+- **mode**：`direct`（默认）忽略 `X-Real-IP`；`proxy`（在持正式证书的反代后面，反代到 `https://127.0.0.1:<端口>`）信任单个 `X-Real-IP`。mode 不影响安装包。
+- **安装包按访问地址**：签发安装包时，服务端对请求的 Host 做一次 TLS 握手（5 秒超时，结果按 Host 缓存 5 分钟）：系统根证书校验通过 → 不写 pin（正式证书续期可能换私钥，按 CA 校验更稳）；否则叶子证书公钥等于本服务 → 写 pin；都不是或协商不到 TLS 1.3 → 不签发安装包；连不上 → 按 Host 类型（IP 写、域名不写）并标记未确认。
 - 数据库首次初始化时生成 `epoch`（随机 UUID），存在 meta 表；库重建后 epoch 改变，客户端据此重置 ack（见 §2.2）。
 - 所有 `/api/*` 都要 `Authorization: Bearer <api_token>`（对出示的 token 取 SHA-256 后查有效凭据缓存，逐次校验期限，**不接受** URL 参数传 token）。`/healthz` 和后台静态资源可直接访问。
 - 根路径的 GET 和 HEAD 返回 302，跳转到 `/admin/`。后台提供 token、设备、图标管理、送达统计和测试推送。管理员密码优先取配置中的 `admin_password_hash`，其次取 SQLite 的同名 `meta` 项。启动时校验所用哈希。
@@ -59,7 +60,7 @@
 - `history` 保存目标包名与发送 token ID，`queue` 也记录 token ID 以便补回历史；后台发送记 0。设备作废会清空其队列，重置和作废都会断开其连接。
 - 模板包位于配置文件同目录的 `module.zip`（≤ 32 MiB），按文件修改时间重新读取；该文件不存在时使用镜像内置的 `/usr/local/share/xpush/module.zip`。`GET /admin/api/module` 需管理会话，返回模板版本、版本号、字节数及更新时间，无可用模板时返回 404 `no_module`。
 - 新增或重置设备时，响应同时给出令牌和 `package`。有模板时包含相对下载地址、截止时间（Unix 毫秒）和模板版本，无模板时为 `null`。服务以链接的 SHA-256 为键，在内存中暂存该设备的令牌与地址，最多保留 1000 条。链接有效期 30 分钟，设备重置、作废或服务重启时失效。
-- 手机直接 GET `/pkg/<link>` 即可下载。服务原样复制当前模板的条目，并用权限 0600 的根目录 `preset.toml` 写入设备令牌与 WebSocket 地址（`wss://<签发请求的 Host>/ws`），直连模式下再写入 `server_pin`。首次成功 GET 后，在原有效期内最多保留 2 分钟、允许再下载两次。HEAD 或模板不可用时的 503 均不消耗次数。
+- 手机直接 GET `/pkg/<link>` 即可下载。服务原样复制当前模板的条目，并用权限 0600 的根目录 `preset.toml` 写入设备令牌与 WebSocket 地址（`wss://<签发请求的 Host>/ws`），按上面的访问地址判断决定是否再写入 `server_pin`。首次成功 GET 后，在原有效期内最多保留 2 分钟、允许再下载两次。HEAD 或模板不可用时的 503 均不消耗次数。
 
 ### 2.1 HTTP API
 

@@ -78,7 +78,7 @@ XPUSH_LISTEN=127.0.0.1:18900
 XPUSH_MODE=proxy
 ```
 
-反代模式下安装包不带公钥指纹，手机按公共 CA 校验 nginx 的证书。nginx 的长连接超时**必须**调大，详见 [nginx 配置](docs/nginx.md)。
+从域名打开后台生成的安装包不带公钥指纹，手机按公共 CA 校验 nginx 的证书；同一台服务器若同时开放了直连端口，从 IP 地址打开后台生成的包则走直连。nginx 的长连接超时**必须**调大，详见 [nginx 配置](docs/nginx.md)。
 
 ## 文档
 
