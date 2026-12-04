@@ -21,7 +21,7 @@ func checkSession(t *testing.T, a *adminClient, source string) {
 	t.Helper()
 	w := a.call(t, "GET", "/admin/api/session", "", 200)
 	got := decode[map[string]string](t, w.Body.Bytes())
-	if got["version"] != "0.4.0" || got["password_source"] != source {
+	if got["version"] != "0.5.0" || got["password_source"] != source {
 		t.Fatal(got)
 	}
 }
