@@ -1,4 +1,4 @@
-# XPush 设计文档（v1.1）
+# XPush 设计文档（v1.3）
 
 > 目标：自建推送。手机上不装任何 App，只装一个 KernelSU 模块；服务器发来的消息以**目标应用的名义**显示为系统通知，点击按 scheme **直接**打开目标应用。
 > **第一优先级是耗电低**，其次是延迟低（服务器收到后数秒内弹出）。
@@ -14,6 +14,8 @@
 | app_process 里用 Paint 画文字 | 崩溃（Typeface 未初始化）。图标只用 `BitmapFactory` 解码或直接写像素 |
 | 射频活跃事件 | netd 给蜂窝接口装了 `IDLETIMER --timeout 10 --label <netId> --send_nl_msg`；内核发 `SUBSYSTEM=xt_idletimer`、`STATE=active/inactive`、`INTERFACE=<label>` 的 uevent。待机下的频率待实测 |
 | 手机→服务器 RTT | 联通 5G 约 210–257 ms |
+| HyperOS 状态栏图标 | `StatusBarIconView.updateIconColor`：`opPkg == "android"` 的通知按原生规则染成单色轮廓（黑点/黑块）；`opPkg` 为应用自身时按 HyperOS 风格显示应用图标 |
+| 以应用 uid 发通知 | `su <uid>` 运行 app_process，直接调 `INotificationManager`（`opPkg=pkg`）可发出，与应用自己发的通知无法区分；状态栏显示应用图标；PendingIntent 创建者为应用自身（v1.3 起采用） |
 
 
 ## 1. 总体结构
@@ -182,6 +184,8 @@ log_level = "info"
 ```
 
 ## 4. notifier（`notifier/`）
+
+> v1.3：notifier 改为**每个目标 (pkg, user) 一个进程，以该应用 uid 运行**（由 xpushd fork + setuid 拉起，池上限 4，LRU），全部调用以应用身份进行（`opPkg=pkg`）；小图标默认用应用桌面图标资源。下文中以 root + `opPkg="android"` 代发的描述是早期方案，以代码为准。
 
 - Java，`javac --release 11` + d8 → `notifier.dex`；只依赖 Android 框架，隐藏 API 反射调用（按名字 + **参数类型**精确匹配，失败时把候选签名写到 stderr）；JSON 用 `org.json`。
 - 启动：保存原始 stdout 专用于协议输出（UTF-8，每行 flush），并把 `System.out` 重定向到 `System.err`；`Looper.prepareMainLooper()`、`ActivityThread.systemMain()`；stdin 读取放在后台线程，主线程 `Looper.loop()`。stdin EOF → 退出。
