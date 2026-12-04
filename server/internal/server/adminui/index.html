@@ -28,7 +28,7 @@
       <p>服务器还没有设置管理员密码。在服务器上执行（输入密码时不会显示）：</p>
       <pre class="code-pre">cd /opt/xpush/server
 IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose exec -T xpush xpush-server hash-password; unset P</pre>
-      <p>把输出的那一行写进 <code>data/config.toml</code>：</p>
+      <p>把输出的那一行写进 <code>data/config.toml</code> 的开头（放在任何 <code>[[…]]</code> 段之前）：</p>
       <pre class="code-pre">admin_password_hash = "pbkdf2-sha256$…"</pre>
       <p>然后执行 <code>docker compose restart</code>，再刷新本页。</p>
     </div>
