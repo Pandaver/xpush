@@ -1,9 +1,9 @@
 use crate::{
-    clock::{optional, short, wall, Clock},
+    clock::{optional, short, wall, wall_ms, Clock},
     delivery::{Command, Delivery, Link, Outcome, Progress},
     heartbeat::{Backoff, Heartbeat, Ping},
     log::Log,
-    netmon::{Event, Identify, NetworkInfo},
+    netmon::{net_type, Event, Identify, NetworkInfo},
     protocol::{self, Incoming, Outgoing},
     state::{report, Config, Stats, Store},
     wakelock::{Guard, Locks},
@@ -330,6 +330,7 @@ impl Engine {
                 s.connected = true;
                 s.connected_since = Some(wall());
                 s.net_key = network.key.clone();
+                s.net_type = net_type(&network.iface);
                 s.iface = network.iface.clone();
             }
             self.log
@@ -343,6 +344,7 @@ impl Engine {
             {
                 let mut s = self.stats.borrow_mut();
                 s.connected = false;
+                s.net_type = None;
                 s.connected_since = None;
             }
             let error = result.unwrap_err();
@@ -380,6 +382,7 @@ impl Engine {
         let mut worker = Box::pin(deliver_messages(
             self.delivery.clone(),
             self.store.clone(),
+            self.stats.clone(),
             rx,
             tx,
             epoch,
@@ -460,14 +463,13 @@ impl Engine {
                     match frame {
                         Message::Text(t) => match protocol::parse(&t)? {
                             Incoming::Message { seq, ts, m } => {
-                                let _server_timestamp = ts;
                                 let mut s = self.stats.borrow_mut();
                                 s.msgs_received += 1;
                                 s.last_msg_at = Some(wall());
                                 // Finish and acknowledge the buffered prefix, then reconnect for
                                 // the tail. Keep reading icon replies even during very large replays.
                                 if !replay_tail {
-                                    match queue.try_send((seq, m)) {
+                                    match queue.try_send((seq, ts, m)) {
                                         Ok(()) => outstanding += 1,
                                         Err(mpsc::error::TrySendError::Full(_)) => {
                                             replay_tail = true
@@ -521,10 +523,11 @@ impl Engine {
                                 hb.connected(&n.key, self.clock.now(), wall());
                                 pong.take();
                                 self.sync(hb).map_err(Disconnect::State)?;
-                                let mut s = self.stats.borrow_mut();
-                                s.net_key = n.key.clone();
-                                s.iface = n.iface.clone();
                             }
+                            let mut s = self.stats.borrow_mut();
+                            s.net_type = net_type(&n.iface);
+                            s.net_key.clone_from(&n.key);
+                            s.iface.clone_from(&n.iface);
                             *net = n;
                         }
                         Err(e) => report(&self.stats, &self.log, &format!("netlink refresh: {e}")),
@@ -553,12 +556,13 @@ impl Engine {
 async fn deliver_messages(
     delivery: Rc<Delivery>,
     store: Rc<Store>,
-    mut rx: mpsc::Receiver<(u64, Value)>,
+    stats: Stats,
+    mut rx: mpsc::Receiver<(u64, i64, Value)>,
     tx: Link,
     epoch: &str,
     receipt: Rc<RefCell<Option<Receipt>>>,
 ) -> io::Result<Infallible> {
-    while let Some((seq, m)) = rx.recv().await {
+    while let Some((seq, ts, m)) = rx.recv().await {
         let mut err: Outcome = None;
         if seq > store.saved.borrow().ack {
             let progress = {
@@ -571,7 +575,20 @@ async fn deliver_messages(
                 }
                 previous.as_ref().unwrap().2.clone()
             };
-            err = delivery.run(seq, m, progress).await;
+            let finished = progress.borrow().finished.clone();
+            err = match finished {
+                Some(outcome) => outcome,
+                None => {
+                    let outcome = delivery.run(seq, &m, progress.clone()).await;
+                    progress.borrow_mut().finished = Some(outcome.clone());
+                    let now = wall_ms();
+                    let latency = (i128::from(now) - i128::from(ts)).clamp(0, u64::MAX.into());
+                    stats
+                        .borrow_mut()
+                        .record(seq, &m, outcome.clone(), now, latency as u64);
+                    outcome
+                }
+            };
         }
         let (done, ack) = oneshot::channel();
         tx.send(Command::Ack(seq, err, done))

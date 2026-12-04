@@ -1,5 +1,5 @@
 use crate::{
-    clock::{short, wall},
+    clock::{short, wall, wall_ms},
     delivery::Delivery,
     state::Stats,
 };
@@ -93,7 +93,13 @@ async fn handle(
             Ok(m) => {
                 let seq = serial.get();
                 serial.set(seq.wrapping_add(1));
-                match delivery.run(seq, m, Rc::default()).await {
+                let start = delivery.clock.now();
+                let outcome = delivery.run(seq, &m, Rc::default()).await;
+                let elapsed = delivery.clock.now().saturating_sub(start);
+                stats
+                    .borrow_mut()
+                    .record(0, &m, outcome.clone(), wall_ms(), elapsed);
+                match outcome {
                     None => json!({"ok":true}),
                     Some(e) => json!({"ok":false,"err":e}),
                 }

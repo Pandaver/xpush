@@ -211,7 +211,9 @@ async fn replay_scenario() {
     let sha = format!("{:x}", Sha256::digest(icon));
     let m =
         json!({"op":"post","to":"test.app","title":"hello","icon_sha":sha,"small_icon_sha":sha});
-    send(&mut peer, message(1, m.clone())).await;
+    let mut future = message(1, m.clone());
+    future["ts"] = json!(i64::MAX);
+    send(&mut peer, future).await;
     send(&mut peer, message(1, m.clone())).await;
     send(
         &mut peer,
@@ -235,6 +237,10 @@ async fn replay_scenario() {
         assert_eq!(recv(&mut peer).await, ack);
     }
     assert_eq!(post.calls.borrow().len(), 1);
+    assert_eq!(stats.borrow().recent.len(), 2);
+    assert_eq!(stats.borrow().recent[1].latency_ms, 0);
+    assert_eq!(stats.borrow().recent[0].err.as_deref(), Some("not_allowed"));
+    assert_eq!(stats.borrow().net_type, Some("mobile"));
     let request = post.calls.borrow()[0].clone();
     assert_eq!(
         fs::read(request["icon_path"].as_str().unwrap()).unwrap(),
@@ -276,6 +282,7 @@ async fn replay_scenario() {
     observed(|| stats.borrow().nets["mobile"].t == 360).await;
     drop(peer);
     observed(|| !stats.borrow().connected).await;
+    assert_eq!(stats.borrow().net_type, None);
     clock.set(964_999);
     assert!(timeout(Duration::from_millis(20), server.accept())
         .await
@@ -367,7 +374,7 @@ async fn temporary_failure_has_one_immediate_retry_and_five_alarm_retries() {
                 .extend((0..7).map(|_| Err("temporary".into())));
             let d = delivery(&dir.0, clock.clone(), post.clone());
             let task = tokio::task::spawn_local(async move {
-                d.run(8, json!({"to":"test.app"}), Rc::default()).await
+                d.run(8, &json!({"to":"test.app"}), Rc::default()).await
             });
             observed(|| post.calls.borrow().len() == 2).await;
             for i in 1..=5 {
@@ -535,6 +542,23 @@ fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
         data["nets"]["wifi"],
         json!({"t":240,"successes":2,"evidence":0,"locked_until":until})
     );
+}
+#[test]
+fn recent_is_bounded_newest_first_and_truncates_unicode() {
+    let stats = state::Status::new(String::new(), "boottime", Default::default());
+    let mut s = stats.borrow_mut();
+    let m = json!({"title":"推📨".repeat(23), "to":"test.app"});
+    assert!(s.recent.is_empty());
+    for seq in 1..=23 {
+        s.record(seq, &m, None, 1234, 100);
+    }
+    s.record(0, &m, Some("not_allowed".into()), 2345, 45);
+    assert_eq!(s.recent.len(), 20);
+    assert_eq!(s.recent[0].seq, 0);
+    assert_eq!(s.recent[0].at, 2);
+    assert!(!s.recent[0].ok);
+    assert_eq!(s.recent[1].title, "推📨".repeat(20));
+    assert!(s.recent.iter().skip(1).map(|r| r.seq).eq((5..=23).rev()));
 }
 #[tokio::test(flavor = "current_thread")]
 async fn real_timerfd_shared_deadline_and_cancellation() {

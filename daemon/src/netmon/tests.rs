@@ -1,4 +1,16 @@
 use super::*;
+#[test]
+fn status_network_type_follows_the_interface() {
+    for (name, expected) in [
+        ("", None),
+        ("wlan0", Some("wifi")),
+        ("rmnet_data0", Some("mobile")),
+        ("ccmni1", Some("mobile")),
+        ("tun0", Some("other")),
+    ] {
+        assert_eq!(net_type(name), expected);
+    }
+}
 fn field(buf: &mut Vec<u8>, kind: u16, value: &[u8]) {
     buf.extend_from_slice(&((value.len() + 4) as u16).to_ne_bytes());
     buf.extend_from_slice(&kind.to_ne_bytes());

@@ -63,6 +63,7 @@ async fn run(
         s.server = config.server.clone();
         s.auth_failed = false;
         s.connected = false;
+        s.net_type = None;
         s.connected_since = None;
         s.iface.clear();
         s.net_key.clear();

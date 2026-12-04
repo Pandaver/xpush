@@ -63,10 +63,7 @@ impl Delivery {
             }
         }
     }
-    pub async fn run(&self, seq: u64, m: Value, progress: Rc<RefCell<Progress>>) -> Outcome {
-        if let Some(outcome) = progress.borrow().finished.clone() {
-            return outcome;
-        }
+    pub async fn run(&self, seq: u64, m: &Value, progress: Rc<RefCell<Progress>>) -> Outcome {
         let due = progress.borrow().due;
         if due > self.clock.now() {
             self.clock.until(due).await;
@@ -132,7 +129,6 @@ impl Delivery {
                     continue;
                 }
             };
-            p.finished = Some(outcome.clone());
             return outcome;
         }
     }

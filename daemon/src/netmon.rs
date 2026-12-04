@@ -163,6 +163,14 @@ pub struct NetworkInfo {
     pub index: u32,
     pub labels: BTreeMap<u32, u32>,
 }
+pub fn net_type(iface: &str) -> Option<&'static str> {
+    match iface {
+        "" => None,
+        name if name.starts_with("rmnet") || name.starts_with("ccmni") => Some("mobile"),
+        name if name.starts_with("wlan") => Some("wifi"),
+        _ => Some("other"),
+    }
+}
 impl NetworkInfo {
     pub fn matches(&self, label: Option<u32>) -> bool {
         label
@@ -196,10 +204,11 @@ async fn identify(addr: IpAddr) -> io::Result<Option<NetworkInfo>> {
         .to_string_lossy()
         .into_owned();
     let mut key = iface.clone();
-    if iface.starts_with("rmnet") || iface.starts_with("ccmni") {
+    let kind = net_type(&iface);
+    if kind == Some("mobile") {
         key = "mobile".into();
     }
-    if iface.starts_with("wlan") {
+    if kind == Some("wifi") {
         key = "wifi".into();
         let routes = Netlink::dump(26, 12).await.unwrap_or_default();
         let neighbors = Netlink::dump(30, 12).await.unwrap_or_default();

@@ -12,10 +12,13 @@ use tokio::{io::unix::AsyncFd, sync::oneshot};
 
 pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 pub fn wall() -> u64 {
+    wall_ms() / 1000
+}
+pub fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
+        .as_millis() as u64
 }
 pub fn boot() -> u64 {
     let mut t = libc::timespec {

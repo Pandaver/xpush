@@ -4,407 +4,796 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>XPush · 推送管理</title>
+<title>XPush</title>
 <style>
-:root {
-    color-scheme:light dark;
-    --bg:#f6f7f4;
-    --paper:#fff;
-    --ink:#182921;
-    --muted:#50645a;
-    --line:#c9d2cb;
-    --control-border:#788a7e;
-    --accent:#146046;
-    --active:#e1eee6;
-    --error:#973b31;
-    font:16px/1.55 Roboto,"Noto Sans CJK SC",sans-serif
+:root{
+  --bg:#f2f4f1;--surface:#fff;--surface-2:#f6f8f5;--line:#e8ece7;
+  --text:#17201a;--text-2:#5c675f;--text-3:#8b958d;
+  --primary:#1c8a59;--primary-soft:#e0f2e8;
+  --green:#1d9a5f;--green-soft:#e0f3e9;--amber:#bf830a;--amber-soft:#fbefd6;
+  --red:#cf463c;--red-soft:#fbe5e2;--blue:#3874d6;--blue-soft:#e2ebfa;
+  --gray:#98a19a;--gray-soft:#eceff0;
+  --shadow:0 1px 2px rgba(18,28,21,.04),0 3px 12px rgba(18,28,21,.045);
+  --r:20px;--mono:ui-monospace,"JetBrains Mono","Roboto Mono",Menlo,monospace;
 }
-@media(prefers-color-scheme:dark) {
-    :root {
-        --bg:#141b18;
-        --paper:#1c2620;
-        --ink:#e6eee7;
-        --muted:#b0c2b6;
-        --line:#425449;
-        --control-border:#738b7b;
-        --accent:#8cdeb4;
-        --active:#274838;
-        --error:#ffb7a8
-    }
-}
-* {
-    box-sizing:border-box
-}
-body {
-    margin:0;
-    background:var(--bg);
-    color:var(--ink);
-    font-variant-numeric:tabular-nums
-}
-main {
-    max-width:46rem;
-    margin:auto;
-    padding:1.6rem max(1.1rem,env(safe-area-inset-right)) max(2rem,env(safe-area-inset-bottom)) max(1.1rem,env(safe-area-inset-left))
-}
-header,.heading {
-    display:flex;
-    align-items:center;
-    justify-content:space-between;
-    gap:.7rem
-}
-h1 {
-    margin:0;
-    font-size:2rem;
-    letter-spacing:-.035em
-}
-h2 {
-    margin:1.5rem 0 .55rem;
-    font-size:1.25rem
-}
-h3 {
-    margin:1.35rem 0 .45rem;
-    font-size:1rem
-}
-.heading h2 {
-    margin:0
-}
-section {
-    margin-top:1.4rem
-}
-button,input,textarea {
-    font:inherit
-}
-button {
-    color:var(--ink);
-    cursor:pointer;
-    min-height:44px;
-    padding:.45rem .95rem;
-    background:var(--paper);
-    border:1px solid var(--line);
-    border-radius:.5rem
-}
-button:hover {
-    background:var(--active)
-}
-button:disabled {
-    opacity:.6;
-    cursor:wait
-}
-button.primary {
-    background:var(--ink);
-    color:var(--bg);
-    border-color:var(--ink)
-}
-:focus-visible {
-    outline:3px solid var(--accent);
-    outline-offset:2px
-}
-::selection {
-    background:var(--accent);
-    color:var(--bg)
-}
-nav {
-    display:flex;
-    margin:1.35rem 0;
-    border-bottom:1px solid var(--line)
-}
-nav button {
-    flex:1;
-    background:none;
-    border:0;
-    border-radius:0;
-    border-bottom:3px solid transparent;
-    color:var(--muted);
-    padding:.55rem .1rem
-}
-nav [aria-current=page] {
-    color:var(--accent);
-    font-weight:700;
-    border-bottom-color:var(--accent)
-}
-dl {
-    margin:0
-}
-dl>div {
-    display:grid;
-    grid-template-columns:minmax(6em,1fr) minmax(0,2fr);
-    gap:1rem;
-    padding:.53rem 0;
-    border-bottom:1px solid var(--line)
-}
-dt {
-    color:var(--muted)
-}
-dd {
-    margin:0;
-    text-align:right;
-    overflow-wrap:anywhere
-}
-.state {
-    font-weight:700;
-    color:var(--accent)
-}
-.state[data-state=error],.feedback.error {
-    color:var(--error)
-}
-label {
-    display:block;
-    margin:1rem 0
-}
-label span {
-    display:block;
-    margin-bottom:.3rem;
-    font-weight:600
-}
-input,textarea {
-    width:100%;
-    background:var(--paper);
-    color:var(--ink);
-    border:1px solid var(--control-border);
-    border-radius:.45rem;
-    padding:.7rem;
-    caret-color:var(--accent)
-}
-textarea {
-    resize:vertical
-}
-#configText,pre {
-    font:14px/1.6 "IBM Plex Mono",ui-monospace,monospace
-}
-pre {
-    background:var(--paper);
-    border:1px solid var(--line);
-    border-radius:.45rem;
-    margin:0;
-    padding:.85rem;
-    white-space:pre-wrap;
-    overflow-wrap:anywhere;
-    max-height:22rem;
-    overflow:auto
-}
-.feedback {
-    color:var(--muted);
-    overflow-wrap:anywhere
-}
-.feedback:empty {
-    display:none
-}
-#connection {
-    font-size:1.12rem
-}
-.group {
-    padding:.2rem 0 .5rem
-}
-small {
-    font-size:.85rem;
-    font-weight:400;
-    color:var(--muted)
-}
-[hidden] {
-    display:none!important
-}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0c0f0d;--surface:#161a17;--surface-2:#1d221e;--line:#252b26;
+  --text:#e8ede9;--text-2:#a0aba2;--text-3:#6f7a72;
+  --primary:#3fbf85;--primary-soft:rgba(63,191,133,.14);
+  --green:#45c78b;--green-soft:rgba(69,199,139,.14);--amber:#e3a63c;--amber-soft:rgba(227,166,60,.14);
+  --red:#f06b60;--red-soft:rgba(240,107,96,.14);--blue:#6ea2f2;--blue-soft:rgba(110,162,242,.14);
+  --gray:#7b857d;--gray-soft:rgba(255,255,255,.06);--shadow:none}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);overflow-x:hidden}
+body{font:15px/1.45 system-ui,-apple-system,"MiSans","PingFang SC","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased;padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+svg{flex:none}
+.num{font-variant-numeric:tabular-nums}
+
+/* header & tabs */
+.top{display:flex;align-items:center;justify-content:space-between;padding:20px 18px 8px}
+.brand{display:flex;align-items:center;gap:12px}
+.mark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;color:#fff;background:linear-gradient(140deg,#35c182,#137047);box-shadow:0 6px 16px rgba(28,138,89,.28)}
+.brand h1{margin:0;font-size:21px;line-height:1.15;font-weight:750;letter-spacing:.3px}
+.brand small{display:block;font-size:12px;color:var(--text-3);font-weight:500}
+.icon-btn{width:42px;height:42px;border-radius:50%;border:0;background:var(--surface);box-shadow:var(--shadow);display:grid;place-items:center;color:var(--text-2);transition:transform .12s}
+.icon-btn:active{transform:scale(.94)}
+.icon-btn.sm{width:36px;height:36px;box-shadow:none;background:var(--gray-soft)}
+.icon-btn.spin svg{animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.tabs-wrap{position:sticky;top:0;z-index:5;padding:8px 14px 10px;background:color-mix(in srgb,var(--bg) 86%,transparent);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+.tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:4px;border-radius:15px;background:var(--gray-soft)}
+.tabs button{height:36px;border:0;border-radius:11px;background:transparent;color:var(--text-2);font-weight:650;font-size:14px;transition:background .15s,color .15s}
+.tabs button[aria-selected=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+main{padding:2px 14px 0;min-width:0}
+.page{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.page[hidden]{display:none}
+
+/* cards */
+.card{background:var(--surface);border-radius:var(--r);padding:16px;box-shadow:var(--shadow);min-width:0}
+.card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.card h2{margin:0;font-size:16px;font-weight:700}
+.muted{color:var(--text-3);font-size:13px}
+.note{font-size:12.5px;color:var(--text-3);margin:12px 0 0;line-height:1.55}
+.sub-h{font-size:12.5px;color:var(--text-3);font-weight:650;margin:18px 0 2px;letter-spacing:.3px}
+
+/* hero */
+.hero{--tint:var(--gray-soft);--fg:var(--gray);padding:18px 16px 16px;background:linear-gradient(165deg,var(--tint) 0%,var(--surface) 62%)}
+.hero[data-state=ok]{--tint:var(--green-soft);--fg:var(--green)}
+.hero[data-state=warn]{--tint:var(--amber-soft);--fg:var(--amber)}
+.hero[data-state=err]{--tint:var(--red-soft);--fg:var(--red)}
+.hero-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 12px;border-radius:99px;font-size:13px;font-weight:700;color:var(--fg);background:var(--surface)}
+.dot{width:8px;height:8px;border-radius:50%;background:currentColor;position:relative}
+.hero[data-state=ok] .dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:currentColor;animation:ping 2.2s ease-out infinite}
+@keyframes ping{0%{transform:scale(1);opacity:.55}80%,100%{transform:scale(2.6);opacity:0}}
+.chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:99px;background:color-mix(in srgb,var(--surface) 70%,transparent);color:var(--text-2);font-size:13px;font-weight:600}
+.chip:empty{display:none}
+.hero-title{font-size:25px;font-weight:750;margin:16px 0 3px;letter-spacing:.2px}
+.hero-sub{color:var(--text-2);font-size:13px;min-height:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:16px}
+.stat{background:color-mix(in srgb,var(--surface) 72%,transparent);border:1px solid color-mix(in srgb,var(--line) 80%,transparent);border-radius:15px;padding:10px 12px 9px;min-width:0}
+.stat b{display:block;font-size:21px;font-weight:750;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat b small{font-size:12px;font-weight:650;color:var(--text-2);margin-left:2px}
+.stat span{font-size:12px;color:var(--text-3)}
+
+/* heartbeat */
+.ratio{display:flex;align-items:baseline;gap:8px;margin:2px 0 12px}
+.ratio b{font-size:32px;line-height:1;font-weight:800;font-variant-numeric:tabular-nums;color:var(--ratio,var(--text))}
+.ratio span{font-size:13px;color:var(--text-2);font-weight:600}
+.bar{display:flex;gap:3px;height:10px;border-radius:99px;overflow:hidden;background:var(--gray-soft)}
+.bar i{display:block;height:100%;flex:0 0 0;transition:flex-grow .5s ease}
+.bar .g{background:var(--green)}.bar .y{background:var(--amber)}.bar .b{background:var(--blue)}
+.legend{list-style:none;margin:11px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--text-2)}
+.legend li{display:flex;align-items:center;gap:6px}
+.legend i{width:8px;height:8px;border-radius:3px;display:inline-block}
+.legend b{color:var(--text);font-variant-numeric:tabular-nums}
+
+/* lists */
+.list{list-style:none;margin:0;padding:0}
+.row{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line);min-width:0}
+.list>.row:first-child{border-top:0}
+.row.btn-row{width:100%;border-left:0;border-right:0;border-bottom:0;background:none;text-align:left;padding-left:0;padding-right:0}
+.list>.row.btn-row:first-child{border-top:0}
+.ava{--c:#7a9;width:40px;height:40px;border-radius:12px;flex:none;display:grid;place-items:center;font-weight:750;font-size:16px;color:#fff;background:var(--c);overflow:hidden}
+.ava.has-img{background:transparent}
+.ava img{width:100%;height:100%;object-fit:cover;display:block}
+.ava.s{width:26px;height:26px;border-radius:8px;font-size:12px}
+.ico{width:38px;height:38px;border-radius:12px;flex:none;display:grid;place-items:center;background:var(--gray-soft);color:var(--text-2)}
+.row-m{flex:1;min-width:0}
+.row-t{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px}
+.row-t span{overflow:hidden;text-overflow:ellipsis}
+.row-s{font-size:12.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.row-e{flex:none;text-align:right;font-size:13.5px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.row-e b{font-size:16px;color:var(--text);font-weight:700}
+.tag{display:inline-flex;align-items:center;height:21px;padding:0 8px;border-radius:99px;font-size:11.5px;font-weight:700;white-space:nowrap;flex:none}
+.tag.g{background:var(--green-soft);color:var(--green)}.tag.y{background:var(--amber-soft);color:var(--amber)}
+.tag.r{background:var(--red-soft);color:var(--red)}.tag.b{background:var(--blue-soft);color:var(--blue)}
+.tag.n{background:var(--gray-soft);color:var(--text-2)}
+.empty{padding:20px 0 6px;text-align:center;color:var(--text-3);font-size:13.5px}
+.empty svg{display:block;margin:0 auto 10px;color:var(--gray);opacity:.8}
+.empty small{display:block;margin-top:2px;font-size:12px}
+
+/* folds */
+.fold>summary{list-style:none;display:flex;align-items:center;justify-content:space-between;cursor:pointer}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary svg{color:var(--text-3);transition:transform .2s}
+.fold[open]>summary svg{transform:rotate(180deg)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:9px 16px;margin:14px 0 0;font-size:13.5px}
+.kv dt{color:var(--text-3)}.kv dd{margin:0;text-align:right;word-break:break-all;font-variant-numeric:tabular-nums}
+
+/* forms */
+.field{display:block;margin-top:16px}
+.field.first,.card-h+.field{margin-top:0}
+.field>span{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-2);margin:0 0 7px;font-weight:650}
+.field>span em{font-style:normal;color:var(--text-3);font-weight:500}
+.input{width:100%;height:48px;border-radius:13px;border:1.5px solid var(--line);background:var(--surface-2);padding:0 14px;outline:none;transition:border-color .15s,box-shadow .15s;-webkit-appearance:none}
+textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;line-height:1.55}
+.input:focus{border-color:var(--primary);box-shadow:0 0 0 4px var(--primary-soft)}
+.input.mono{font:12.5px/1.6 var(--mono)}
+.hint{font-size:12px;color:var(--text-3);margin-top:7px}
+.pw{position:relative}.pw .input{padding-right:52px;font-family:var(--mono);font-size:13.5px}
+.pw button{position:absolute;right:4px;top:4px;width:40px;height:40px;border:0;border-radius:10px;background:transparent;color:var(--text-3);display:grid;place-items:center}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.btn{height:48px;border-radius:14px;border:0;padding:0 18px;font-weight:700;font-size:15px;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:transform .12s,opacity .15s}
+.btn:active{transform:scale(.98)}
+.btn.primary{background:var(--primary);color:#fff;width:100%;margin-top:20px;box-shadow:0 6px 16px color-mix(in srgb,var(--primary) 30%,transparent)}
+.btn:disabled{opacity:.5;transform:none}
+.btn.ghost{background:var(--gray-soft);color:var(--text)}
+.btn.small{height:34px;border-radius:10px;padding:0 12px;font-size:13.5px;gap:5px}
+.app-field{display:flex;align-items:center;gap:12px;width:100%;padding:10px 12px;border:1.5px solid var(--line);border-radius:15px;background:var(--surface-2);text-align:left}
+.app-field .row-m{min-width:0}
+.app-field>svg{color:var(--text-3)}
+.chips{display:flex;gap:8px;overflow-x:auto;margin-top:10px;padding-bottom:2px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chips:empty{display:none}
+.chipbtn{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 12px 0 4px;border-radius:99px;border:1px solid var(--line);background:var(--surface);font-size:13px;font-weight:600;white-space:nowrap;flex:none}
+.result{margin-top:12px;border-radius:13px;padding:12px 14px;font-size:14px;font-weight:600;display:flex;gap:9px;align-items:center}
+.result[hidden]{display:none}
+.result.ok{background:var(--green-soft);color:var(--green)}.result.err{background:var(--red-soft);color:var(--red)}.result.wait{background:var(--gray-soft);color:var(--text-2)}
+.code{margin:0;background:var(--surface-2);border-radius:13px;padding:12px 14px;font:12px/1.65 var(--mono);overflow-x:auto;white-space:pre;color:var(--text-2)}
+.warnbox{margin:14px 0 10px;padding:10px 12px;border-radius:12px;background:var(--amber-soft);color:var(--amber);font-size:13px;font-weight:600}
+.seg-ctl{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:var(--gray-soft)}
+.seg-ctl button{height:32px;padding:0 13px;border:0;border-radius:9px;background:transparent;color:var(--text-2);font-size:13.5px;font-weight:650}
+.seg-ctl button[aria-pressed=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.x-btn{width:32px;height:32px;border:0;border-radius:9px;background:transparent;color:var(--text-3);display:grid;place-items:center}
+
+/* logs */
+.log-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.log-tools .r{display:flex;gap:6px}
+.log{margin-top:12px;background:var(--surface-2);border-radius:14px;padding:8px 0;min-height:160px;max-height:62vh;overflow:auto;font:11.5px/1.6 var(--mono);-webkit-overflow-scrolling:touch}
+.log div{padding:1px 12px;white-space:pre-wrap;word-break:break-word}
+.log .t{color:var(--text-3);margin-right:8px}
+.log .warn{color:var(--amber)}.log .error{color:var(--red)}
+.log .empty{font-family:inherit}
+
+/* overlays */
+.sheet{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;justify-content:flex-end;background:rgba(0,0,0,.38)}
+.sheet[hidden],.dialog[hidden]{display:none}
+.sheet-panel{background:var(--surface);border-radius:24px 24px 0 0;height:min(80vh,680px);display:flex;flex-direction:column;padding:8px 16px calc(10px + env(safe-area-inset-bottom));animation:up .22s cubic-bezier(.2,.8,.2,1)}
+.grab{width:38px;height:4px;border-radius:4px;background:var(--line);margin:4px auto 12px}
+.sheet-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.sheet-h h3{margin:0;font-size:17px}
+.search{position:relative}.search svg{position:absolute;left:14px;top:14px;color:var(--text-3)}.search .input{padding-left:42px}
+.sheet .list{overflow:auto;margin-top:6px;flex:1;-webkit-overflow-scrolling:touch}
+@keyframes up{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
+.dialog{position:fixed;inset:0;z-index:30;display:grid;place-items:center;padding:24px;background:rgba(0,0,0,.42)}
+.dialog-box{width:min(340px,100%);background:var(--surface);border-radius:24px;padding:22px 20px 16px;animation:pop .18s ease-out}
+.dialog-box h3{margin:0 0 6px;font-size:18px}.dialog-box p{margin:0;color:var(--text-2);font-size:14px;line-height:1.55}
+.dialog-actions{display:flex;gap:10px;margin-top:22px}.dialog-actions .btn{flex:1;height:46px}
+@keyframes pop{from{transform:scale(.94);opacity:0}to{transform:none;opacity:1}}
+.toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));z-index:40;transform:translate(-50%,16px);opacity:0;pointer-events:none;background:var(--text);color:var(--bg);padding:11px 16px;border-radius:13px;font-size:14px;font-weight:600;max-width:86vw;transition:opacity .2s,transform .2s}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.savebar{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom));z-index:6;display:flex;align-items:center;gap:8px;margin-top:2px;padding:8px 8px 8px 16px;border-radius:17px;background:var(--text);color:var(--bg);box-shadow:0 10px 28px rgba(0,0,0,.2);animation:up .2s ease-out}
+.savebar[hidden]{display:none}
+.savebar span{flex:1;font-size:14px;font-weight:600}
+.savebar .btn{height:40px;border-radius:12px;font-size:14px;padding:0 14px}
+.savebar .btn.light{background:color-mix(in srgb,var(--bg) 16%,transparent);color:inherit}
+.savebar .btn.accent{background:var(--primary);color:#fff}
+.banner{border-radius:14px;padding:12px 14px;background:var(--red-soft);color:var(--red);font-size:13.5px;font-weight:600}
+.banner[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
-<body><main>
-<header><h1>XPush</h1><button id="restart" type="button">重启服务</button></header>
-<p class="feedback" id="actionResult" role="status"></p>
-<nav aria-label="管理页面"><button data-page="status" aria-current="page">状态</button><button data-page="config">配置</button><button data-page="test">测试通知</button><button data-page="logs">日志</button></nav>
-<section id="status"><div class="heading"><h2>连接状态</h2><span class="state" id="connection">—</span></div>
-<p class="feedback" id="statusError" role="status"></p><dl id="connectionRows"></dl>
-<h2>心跳</h2><dl id="heartbeats"></dl>
-<h2>各网络心跳</h2><div id="networks"></div>
-<h2>消息与重连</h2><dl id="delivery"></dl>
-<h3>失败原因</h3><dl id="failures"></dl>
-<h2>运行信息</h2><dl id="runtime"></dl></section>
-<section id="config" hidden><h2>服务配置</h2><form id="configForm">
-<label><span>config.toml</span><textarea id="configText" rows="15" spellcheck="false" autocapitalize="off" autocomplete="off" disabled></textarea></label>
-<button type="submit" class="primary" id="save" disabled>保存配置</button>
-<button type="button" id="reread">重新读取</button></form><p class="feedback" id="configResult" role="status"></p></section>
-<section id="test" hidden><h2>测试通知</h2><form id="notifyForm">
-<label><span>目标包名</span><input name="to" required autocapitalize="off" spellcheck="false" placeholder="tv.danmaku.bili"></label>
-<label><span>标题</span><input name="title" required></label>
-<label><span>正文 <small>选填</small></span><textarea name="body" rows="3"></textarea></label>
-<label><span>链接 <small>选填</small></span><input name="link" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="bilibili://video/170001"></label>
-<button type="submit" class="primary" id="notify">发送测试通知</button></form><p class="feedback" id="testResult" role="status"></p></section>
-<section id="logs" hidden><div class="heading"><h2>运行日志</h2><small>最近 100 行</small></div>
-<h3>xpushd.log</h3><pre id="daemonLog">—</pre><h3>service.log</h3><pre id="serviceLog">—</pre></section>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark" id="mark"></span><div><h1>XPush</h1><small id="ver">低功耗推送</small></div></div>
+  <button class="icon-btn" id="restartBtn" type="button" aria-label="重启服务"></button>
+</header>
+<div class="tabs-wrap"><nav class="tabs" role="tablist">
+  <button role="tab" data-tab="home" aria-selected="true">概览</button>
+  <button role="tab" data-tab="send" aria-selected="false">推送</button>
+  <button role="tab" data-tab="config" aria-selected="false">配置</button>
+  <button role="tab" data-tab="logs" aria-selected="false">日志</button>
+</nav></div>
+<main>
+<section class="page" id="home">
+  <div class="banner" id="homeErr" hidden></div>
+  <article class="card hero" id="hero">
+    <div class="hero-top"><span class="pill"><i class="dot"></i><span id="stateText">读取中</span></span><span class="chip" id="netChip"></span></div>
+    <div class="hero-title" id="heroTitle">正在读取状态…</div>
+    <div class="hero-sub" id="heroSub"></div>
+    <div class="stats">
+      <div class="stat"><b id="sMsgs">—</b><span>收到消息</span></div>
+      <div class="stat"><b id="sLat">—</b><span>平均延迟</span></div>
+      <div class="stat"><b id="sHb">—</b><span>心跳间隔</span></div>
+    </div>
+  </article>
+  <article class="card">
+    <div class="card-h"><h2>心跳与耗电</h2><span class="muted num" id="hbTotal"></span></div>
+    <div class="ratio"><b id="ratioV">—</b><span id="ratioK">顺带比例</span></div>
+    <div class="bar"><i class="g" id="barG"></i><i class="y" id="barY"></i><i class="b" id="barB"></i></div>
+    <ul class="legend" id="legend"></ul>
+    <p class="note">顺带心跳借用其他应用的网络活动发出，几乎不额外耗电；定时心跳需要单独唤醒网络，越少越省电。</p>
+    <div class="sub-h">各网络学到的心跳间隔</div>
+    <ul class="list" id="netList"></ul>
+  </article>
+  <article class="card">
+    <div class="card-h"><h2>最近推送</h2><span class="muted" id="recentMeta"></span></div>
+    <ul class="list" id="recentList"></ul>
+  </article>
+  <details class="card fold" id="runFold">
+    <summary><h2>运行信息</h2><span id="chev1"></span></summary>
+    <dl class="kv" id="runtime"></dl>
+    <div class="sub-h">通知进程</div>
+    <ul class="list" id="procList"></ul>
+  </details>
+</section>
+
+<section class="page" id="send" hidden>
+  <article class="card">
+    <div class="card-h"><h2>发送测试通知</h2></div>
+    <div class="field first"><span>以哪个应用的名义</span>
+      <button class="app-field" id="appField" type="button"></button>
+      <div class="chips" id="recentApps"></div>
+    </div>
+    <label class="field"><span>标题</span><input class="input" id="tTitle" value="测试通知" maxlength="256"></label>
+    <label class="field"><span>正文 <em>选填</em></span><textarea class="input" id="tBody" maxlength="4096">来自 XPush 的测试</textarea></label>
+    <label class="field"><span>点击后打开 <em>选填</em></span><input class="input" id="tLink" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="例如 bilibili://video/170001"><div class="hint">留空则打开应用首页</div></label>
+    <button class="btn primary" id="sendBtn" type="button"></button>
+    <div class="result" id="sendResult" hidden></div>
+  </article>
+  <article class="card">
+    <div class="card-h"><h2>从服务器发送</h2><button class="btn small ghost" id="copyCurl" type="button"></button></div>
+    <pre class="code" id="curl"></pre>
+    <p class="note">把 &lt;API_TOKEN&gt; 换成服务器配置里的接口令牌；更多字段见项目的 docs/usage.md。</p>
+  </article>
+</section>
+
+<section class="page" id="config" hidden>
+  <div class="banner" id="cfgErr" hidden></div>
+  <article class="card">
+    <div class="card-h"><h2>服务器</h2></div>
+    <label class="field first"><span>地址</span><input class="input" id="cServer" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="wss://push.example.com/ws"></label>
+    <label class="field"><span>设备令牌</span><div class="pw"><input class="input" id="cToken" type="password" autocapitalize="off" autocomplete="off" spellcheck="false"><button type="button" id="cEye" aria-label="显示令牌"></button></div><div class="hint">只保存在本机 /data/adb/xpush/config.toml</div></label>
+  </article>
+  <article class="card">
+    <div class="card-h"><h2>允许的应用</h2><button class="btn small ghost" id="cAdd" type="button"></button></div>
+    <ul class="list" id="cAllow"></ul>
+  </article>
+  <details class="card fold">
+    <summary><h2>高级</h2><span id="chev2"></span></summary>
+    <div class="field"><span>日志详细程度</span><div class="seg-ctl" id="cLog"><button type="button" data-v="warn">精简</button><button type="button" data-v="info">标准</button><button type="button" data-v="debug">详细</button></div></div>
+    <div class="grid2">
+      <label class="field"><span>初始间隔（秒）</span><input class="input num" id="c_hb_initial" inputmode="numeric" placeholder="240"></label>
+      <label class="field"><span>最短间隔（秒）</span><input class="input num" id="c_hb_min" inputmode="numeric" placeholder="60"></label>
+      <label class="field"><span>调整步长（秒）</span><input class="input num" id="c_hb_step" inputmode="numeric" placeholder="120"></label>
+      <label class="field"><span>移动网络上限</span><input class="input num" id="c_hb_max_mobile" inputmode="numeric" placeholder="1680"></label>
+      <label class="field"><span>Wi‑Fi 上限</span><input class="input num" id="c_hb_max_wifi" inputmode="numeric" placeholder="3600"></label>
+    </div>
+    <p class="note">心跳参数一般不用改，留空即使用默认值。</p>
+  </details>
+  <details class="card fold" id="rawFold">
+    <summary><h2>原始配置</h2><span id="chev3"></span></summary>
+    <div class="warnbox">包含设备令牌，请勿截图或外传。</div>
+    <textarea class="input mono" id="cRaw" rows="9" spellcheck="false" autocapitalize="off"></textarea>
+    <button class="btn small ghost" id="cRawSave" type="button" style="margin-top:10px">保存原始配置</button>
+  </details>
+  <div class="savebar" id="saveBar" hidden><span>有未保存的修改</span><button class="btn light" id="cReset" type="button">还原</button><button class="btn accent" id="cSave" type="button">保存并重启</button></div>
+</section>
+
+<section class="page" id="logs" hidden>
+  <article class="card">
+    <div class="log-tools">
+      <div class="seg-ctl" id="logSrc"><button type="button" data-v="xpushd.log" aria-pressed="true">守护进程</button><button type="button" data-v="service.log" aria-pressed="false">服务</button></div>
+      <div class="r"><button class="icon-btn sm" id="logCopy" type="button" aria-label="复制"></button><button class="icon-btn sm" id="logRefresh" type="button" aria-label="刷新"></button></div>
+    </div>
+    <div style="margin-top:10px"><div class="seg-ctl" id="logLvl"><button type="button" data-v="all" aria-pressed="true">全部</button><button type="button" data-v="warn" aria-pressed="false">警告</button><button type="button" data-v="error" aria-pressed="false">错误</button></div></div>
+    <div class="log" id="logView"></div>
+  </article>
+</section>
 </main>
+
+<div class="sheet" id="picker" hidden><div class="sheet-panel" role="dialog" aria-label="选择应用">
+  <div class="grab"></div>
+  <div class="sheet-h"><h3 id="pickTitle">选择应用</h3><button class="icon-btn sm" id="pickClose" type="button" aria-label="关闭"></button></div>
+  <div class="search"><span id="searchIco"></span><input class="input" id="pickQ" placeholder="搜索应用名或包名" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
+  <ul class="list" id="pickList"></ul>
+</div></div>
+<div class="dialog" id="dialog" hidden><div class="dialog-box" role="alertdialog">
+  <h3 id="dTitle"></h3><p id="dText"></p>
+  <div class="dialog-actions"><button class="btn ghost" id="dNo" type="button">取消</button><button class="btn primary" id="dYes" type="button" style="margin:0;box-shadow:none"></button></div>
+</div></div>
+<div class="toast" id="toast" role="status"></div>
+
 <script>
 'use strict';
+const BIN = '/data/adb/modules/xpush/bin/xpushd', DATA = '/data/adb/xpush', ACTION = 'sh /data/adb/modules/xpush/action.sh';
 const $ = id => document.getElementById(id);
-const binary = '/data/adb/modules/xpush/bin/xpushd';
-const data = '/data/adb/xpush';
-const missing = '—';
-let callbackId = 0;
-function exec(command, timeout = 30000) {
-    return new Promise((resolve, reject) => {
-        if (typeof window.ksu?.exec !== 'function') {
-            reject(new Error('请在 KernelSU 管理器中打开模块 WebUI。'));
-            return;
-        }
-        const key = 'xpushCallback' + ++callbackId;
-        const cleanup = () => { clearTimeout(timer); delete window[key]; };
-        const timer = setTimeout(() => { cleanup(); reject(new Error('尚未收到命令结果，请检查服务日志。')); }, timeout);
-        window[key] = (code, stdout, stderr) => {
-            cleanup();
-            if (Number(code) === 0) resolve(String(stdout ?? ''));
-            else reject(new Error(String(stderr || stdout || ('命令退出码 ' + code)).trim()));
-        };
-        try { window.ksu.exec(command, '{}', key); }
-        catch (error) { cleanup(); reject(error); }
-    });
+const PKG_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
+
+/* ---------- icons ---------- */
+const P = {
+  bell:'<path d="M6 10a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4S6 15 6 10Z"/><path d="M10.2 20a2 2 0 0 0 3.6 0"/>',
+  restart:'<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V8H16"/>',
+  wifi:'<path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.5 12.5a9.5 9.5 0 0 1 13 0"/><path d="M8.7 15.9a5 5 0 0 1 6.6 0"/><path d="M12 19.5h.01" stroke-width="3"/>',
+  cell:'<path d="M5 19v-3"/><path d="M10 19v-6"/><path d="M15 19v-9"/><path d="M20 19V6"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/>',
+  send:'<path d="m21.5 2.5-11 11"/><path d="m21.5 2.5-7 19-4-8-8-4 19-7Z"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4-4"/>',
+  eye:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff:'<path d="m3 3 18 18"/><path d="M10.6 5.1Q11.3 5 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.6 6.6C3.8 8.3 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.8-1.3"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  copy:'<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>',
+  refresh:'<path d="M3.5 12a8.5 8.5 0 0 1 14.6-5.9L20.5 8.5"/><path d="M20.5 3.5v5h-5"/><path d="M20.5 12a8.5 8.5 0 0 1-14.6 5.9L3.5 15.5"/><path d="M3.5 20.5v-5h5"/>',
+  down:'<path d="m6 9 6 6 6-6"/>', right:'<path d="m9 6 6 6-6 6"/>', check:'<path d="M20 6 9 17l-5-5"/>',
+  alert:'<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01" stroke-width="2.6"/>',
+  inbox:'<path d="M3 13h5l1.5 2.5h5L16 13h5"/><path d="M5.5 5h13L21 13v5.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5V13Z"/>',
+  plus:'<path d="M12 5v14"/><path d="M5 12h14"/>', x:'<path d="M6 6l12 12"/><path d="M18 6 6 18"/>',
+  shield:'<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6Z"/><path d="m9 12 2 2 4-4"/>'
+};
+const svg = (name, size = 20, sw = 2) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name]}</svg>`;
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function iconEl(name, size, cls) { const s = el('span', cls); s.innerHTML = svg(name, size); s.style.display = 'inline-grid'; return s; }
+
+/* ---------- bridge ---------- */
+let cbSeq = 0;
+function exec(cmd, timeout = 30000) {
+  return new Promise((resolve, reject) => {
+    if (typeof window.ksu?.exec !== 'function') { reject(new Error('请在 KernelSU 管理器中打开此页面')); return; }
+    const key = 'xpcb' + (++cbSeq);
+    const done = () => { clearTimeout(t); delete window[key]; };
+    const t = setTimeout(() => { done(); reject(new Error('命令超时')); }, timeout);
+    window[key] = (code, out, err) => { done(); Number(code) === 0 ? resolve(String(out ?? '')) : reject(new Error(String(err || out || ('退出码 ' + code)).trim())); };
+    try { window.ksu.exec(cmd, '{}', key); } catch (e) { done(); reject(e); }
+  });
 }
-function encode(text) {
-    let bytes = '';
-    for (const n of new TextEncoder().encode(text)) bytes += String.fromCharCode(n);
-    return btoa(bytes);
+const has = name => typeof window.ksu?.[name] === 'function';
+function bridgeJson(name, ...args) {
+  try { const r = window.ksu[name](...args); return typeof r === 'string' ? JSON.parse(r) : r; } catch { return null; }
 }
-function decode(text) {
-    return new TextDecoder('utf-8', {fatal:true}).decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
-}
-function feedback(id, message, error = false) {
-    $(id).classList.toggle('error', error);
-    $(id).textContent = message;
-}
-function display(value) { return value === '' || value == null ? missing : String(value); }
-function seconds(value) { return Number.isFinite(value) ? value + ' 秒' : missing; }
-function time(value) {
-    if (!Number.isFinite(value) || value <= 0) return missing;
-    return new Date(value * 1000).toLocaleString('zh-CN', {hour12:false});
-}
-function rows(node, entries) {
-    node.replaceChildren();
-    for (const [label, value] of entries) {
-        const row = document.createElement('div');
-        const name = document.createElement('dt'), text = document.createElement('dd');
-        name.textContent = label; text.textContent = display(value);
-        row.append(name, text); node.append(row);
+const b64 = s => { let bin = ''; for (const b of new TextEncoder().encode(s)) bin += String.fromCharCode(b); return btoa(bin); };
+const unb64 = s => new TextDecoder().decode(Uint8Array.from(atob(s.trim()), c => c.charCodeAt(0)));
+
+/* ---------- app names & icons ---------- */
+const apps = new Map();               // pkg -> {label, icon, iconState}
+const HUES = [152, 205, 262, 330, 22, 42, 188, 290];
+function hue(p) { let h = 0; for (const c of p) h = (h * 31 + c.charCodeAt(0)) >>> 0; return HUES[h % HUES.length]; }
+function ensureInfo(pkgs) {
+  const need = [...new Set(pkgs)].filter(p => p && !apps.has(p));
+  if (!need.length) return;
+  if (has('getPackagesInfo')) {
+    for (let i = 0; i < need.length; i += 60) {
+      const arr = bridgeJson('getPackagesInfo', JSON.stringify(need.slice(i, i + 60))) || [];
+      for (const it of arr) if (it && it.packageName && !it.error) apps.set(it.packageName, {label: it.appLabel || it.packageName, icon: null});
     }
+  }
+  for (const p of need) if (!apps.has(p)) apps.set(p, {label: p, icon: null});
 }
-function render(s) {
-    const state = s.auth_failed ? '认证失败' : s.running === false ? '未运行'
-        : s.connected === true ? '已连接' : s.connected === false ? '未连接' : missing;
-    $('connection').textContent = state;
-    $('connection').dataset.state = s.auth_failed ? 'error' : '';
-    rows($('connectionRows'), [['服务器',s.server],['当前网络',s.net_key],['接口',s.iface],
-        ['当前心跳间隔',seconds(s.t_current)],['连接时间',time(s.connected_since)]]);
-    const counts = [s.ping_piggyback, s.ping_backstop, s.ping_probe];
-    const total = counts.every(Number.isFinite) ? counts.reduce((a,b) => a+b, 0) : 0;
-    rows($('heartbeats'), [['搭车',counts[0]],['兜底',counts[1]],['试探',counts[2]],
-        ['兜底占比',total > 0 ? (100 * counts[1] / total).toFixed(1) + '%' : missing],['等待回应超时',s.pong_timeouts]]);
-    const nets = $('networks');
-    nets.replaceChildren();
-    for (const [key, net] of Object.entries(s.nets ?? {})) {
-        const name = document.createElement('h3'), list = document.createElement('dl');
-        name.textContent = key;
-        rows(list, [['心跳间隔',seconds(net?.t)],['连续兜底成功',net?.successes],
-            ['连续超时证据',net?.evidence],['锁定截止',net?.locked_until === 0 ? '未锁定' : time(net?.locked_until)]]);
-        nets.append(name, list);
-    }
-    if (!nets.childElementCount) nets.textContent = s.nets ? '暂无网络记录' : missing;
-    rows($('delivery'), [['重连次数',s.reconnects],['收到消息',s.msgs_received],['最近消息',time(s.last_msg_at)],
-        ['最近错误',s.last_error]]);
-    const failures = Object.entries(s.msgs_failed ?? {});
-    rows($('failures'), failures);
-    if (!failures.length) $('failures').textContent = s.msgs_failed ? '暂无失败记录' : missing;
-    rows($('runtime'), [['版本',s.version],['进程 PID',s.pid],['启动时间',time(s.started_at)],
-        ['通知进程重启',s.notifier_restarts],['射频事件监听',typeof s.uevent_active === 'boolean' ? (s.uevent_active ? '已启用' : '未启用') : missing],
-        ['定时器',s.alarm_clock]]);
+const label = p => apps.get(p)?.label || p;
+let iconQueue = [], iconTimer = 0;
+function wantIcon(p) {
+  const a = apps.get(p); if (!a || a.iconState || !has('getPackagesIcons')) return;
+  a.iconState = 'pending'; iconQueue.push(p);
+  if (!iconTimer) iconTimer = setTimeout(flushIcons, 30);
 }
-let page = 'status', timer = null, refreshing = false, logsBusy = false, loaded = false, dirty = false;
-async function readLogs() {
-    if (logsBusy) return;
-    logsBusy = true;
-    try {
-        await Promise.all([['daemonLog','xpushd.log'],['serviceLog','service.log']].map(async ([id, name]) => {
-            try { $(id).textContent = (await exec('tail -n 100 ' + data + '/' + name)).trimEnd() || '日志为空'; }
-            catch (e) { $(id).textContent = '读取失败 · ' + e.message; }
-        }));
-    } finally { logsBusy = false; }
+function flushIcons() {
+  iconTimer = 0;
+  const batch = iconQueue.splice(0, 10);
+  const arr = bridgeJson('getPackagesIcons', JSON.stringify(batch), 96) || [];
+  for (const it of arr) {
+    const a = apps.get(it?.packageName); if (!a) continue;
+    a.iconState = 'done';
+    if (it.icon) { a.icon = it.icon; for (const n of document.querySelectorAll('[data-pkg]')) if (n.dataset.pkg === it.packageName) paintIcon(n, it.icon); }
+  }
+  for (const p of batch) { const a = apps.get(p); if (a && a.iconState === 'pending') a.iconState = 'done'; }
+  if (iconQueue.length) iconTimer = setTimeout(flushIcons, 30);
 }
+function paintIcon(node, src) { node.textContent = ''; const img = el('img'); img.alt = ''; img.src = src; node.append(img); node.classList.add('has-img'); }
+function avatar(p, small) {
+  const a = el('span', 'ava' + (small ? ' s' : '')); a.dataset.pkg = p;
+  a.style.setProperty('--c', `hsl(${hue(p)} 46% 48%)`);
+  const info = apps.get(p);
+  if (info?.icon) paintIcon(a, info.icon); else { a.textContent = [...(info?.label || p)][0].toUpperCase(); wantIcon(p); }
+  return a;
+}
+
+/* ---------- formatting ---------- */
+const now = () => Date.now() / 1000;
+const pad = n => String(n).padStart(2, '0');
+function clock(ts, withDate) { const d = new Date(ts * 1000); return (withDate ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` : '') + `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function dur(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  if (sec < 60) return '不到 1 分钟';
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟`;
+  if (sec < 86400) { const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return m ? `${h} 小时 ${m} 分` : `${h} 小时`; }
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600); return h ? `${d} 天 ${h} 小时` : `${d} 天`;
+}
+function ago(ts) { const s = now() - ts; if (s < 60) return '刚刚'; if (s < 3600) return `${Math.floor(s / 60)} 分钟前`; if (s < 86400) return `${Math.floor(s / 3600)} 小时前`; return clock(ts, true); }
+function interval(sec, html) {
+  if (!Number.isFinite(sec)) return '—';
+  let v, u;
+  if (sec < 120) { v = sec; u = '秒'; } else if (sec < 7200) { v = Math.round(sec / 6) / 10; u = '分钟'; } else { v = Math.round(sec / 360) / 10; u = '小时'; }
+  v = String(v).replace(/\.0$/, '');
+  return html ? `${v}<small>${u}</small>` : `${v} ${u}`;
+}
+const ERR = {notifications_disabled:'应用通知已关闭', channel_disabled:'推送类别已关闭', no_package:'应用未安装', not_allowed:'不在允许列表',
+  gave_up:'多次失败已放弃', temporary:'临时错误', bad_request:'请求无效'};
+const errText = e => ERR[e] || e || '失败';
+function netKind(key, type) {
+  if (type === 'wifi' || /^wifi/.test(key || '')) return 'wifi';
+  if (type === 'mobile' || key === 'mobile') return 'mobile';
+  return key ? 'other' : null;
+}
+function netName(key) {
+  if (key === 'mobile') return '移动网络';
+  const m = /^wifi:(.+)$/.exec(key || ''); if (m) { const p = m[1].split(':'); return 'Wi‑Fi · ' + p.slice(-2).join(':'); }
+  if (key === 'wifi') return 'Wi‑Fi';
+  return key || '—';
+}
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200); }
+function confirmBox(title, text, yes) {
+  return new Promise(res => {
+    $('dTitle').textContent = title; $('dText').textContent = text; $('dYes').textContent = yes; $('dialog').hidden = false;
+    const close = v => { $('dialog').hidden = true; $('dYes').onclick = $('dNo').onclick = null; res(v); };
+    $('dYes').onclick = () => close(true); $('dNo').onclick = () => close(false);
+  });
+}
+
+/* ---------- overview ---------- */
+let status = null;
+function renderStatus(s) {
+  status = s;
+  const hero = $('hero');
+  let st, title, sub = '';
+  let host = ''; try { host = new URL(s.server).host; } catch { host = s.server || ''; }
+  if (!s || s.running === false) { st = 'off'; title = '服务未运行'; sub = '可以点右上角重启服务'; }
+  else if (s.auth_failed) { st = 'err'; title = '认证失败'; sub = '设备令牌无效，请在“配置”里检查'; }
+  else if (s.connected) { st = 'ok'; title = '已连接 ' + (s.connected_since ? dur(now() - s.connected_since) : ''); sub = host; }
+  else { st = 'warn'; title = '正在连接…'; sub = s.last_error ? '上次错误：' + s.last_error : host; }
+  hero.dataset.state = st;
+  $('stateText').textContent = {ok:'在线', warn:'重连中', err:'认证失败', off:'未运行'}[st];
+  $('heroTitle').textContent = title; $('heroSub').textContent = sub;
+  const kind = s.connected ? netKind(s.net_key, s.net_type) : null;
+  const chip = $('netChip'); chip.replaceChildren();
+  if (kind) { chip.append(iconEl(kind === 'wifi' ? 'wifi' : kind === 'mobile' ? 'cell' : 'globe', 15), el('span', null, kind === 'wifi' ? 'Wi‑Fi' : kind === 'mobile' ? '移动网络' : '其他网络')); }
+  $('sMsgs').textContent = Number.isFinite(s.msgs_received) ? s.msgs_received : '—';
+  $('sLat').innerHTML = Number.isFinite(s.avg_latency_ms) && s.msgs_received > 0 ? `${Math.round(s.avg_latency_ms)}<small>ms</small>` : '—';
+  $('sHb').innerHTML = interval(s.t_current, true);
+  if (s.version) $('ver').textContent = 'v' + String(s.version).replace(/^v/, '') + ' · 低功耗推送';
+
+  const c = [s.ping_piggyback, s.ping_backstop, s.ping_probe].map(v => Number.isFinite(v) ? v : 0);
+  const total = c[0] + c[1] + c[2];
+  $('hbTotal').textContent = total ? `共 ${total} 次心跳` : '';
+  [$('barG'), $('barY'), $('barB')].forEach((b, i) => b.style.flexGrow = c[i]);
+  const rv = $('ratioV');
+  if (total < 5) { rv.hidden = true; $('ratioK').textContent = total ? `数据积累中 · 已有 ${total} 次心跳，满 5 次后显示比例` : '数据积累中 · 还没有心跳记录'; }
+  else { const pct = Math.round(100 * c[0] / total); rv.hidden = false; rv.textContent = pct + '%'; rv.style.setProperty('--ratio', pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--amber)' : 'var(--gray)'); $('ratioK').textContent = '顺带比例'; }
+  const lg = $('legend'); lg.replaceChildren();
+  [['顺带', 'var(--green)', c[0]], ['定时', 'var(--amber)', c[1]], ['探测', 'var(--blue)', c[2]]].forEach(([n, col, v]) => {
+    const li = el('li'); const i = el('i'); i.style.background = col; li.append(i, el('span', null, n), el('b', null, v)); lg.append(li);
+  });
+
+  const nl = $('netList'); nl.replaceChildren();
+  const nets = Object.entries(s.nets || {}).sort(([a], [b]) => (b === s.net_key) - (a === s.net_key));
+  for (const [key, n] of nets) {
+    const li = el('li', 'row'); const k = netKind(key) || 'other';
+    const ic = el('span', 'ico'); ic.innerHTML = svg(k === 'wifi' ? 'wifi' : k === 'mobile' ? 'cell' : 'globe', 19);
+    const m = el('div', 'row-m'), t = el('div', 'row-t');
+    t.append(el('span', null, netName(key)));
+    if (key === s.net_key && s.connected) t.append(el('span', 'tag g', '当前'));
+    const locked = n.locked_until && n.locked_until > now();
+    const subt = locked ? `已锁定至 ${clock(n.locked_until)} · 不再尝试更长间隔` : (n.successes >= 3 ? '正在探测更长的间隔' : `学习中 · 连续成功 ${n.successes || 0} 次`);
+    m.append(t, el('div', 'row-s', subt));
+    const e = el('div', 'row-e'); e.innerHTML = `<b>${interval(n.t)}</b>`;
+    li.append(ic, m, e); nl.append(li);
+  }
+  if (!nets.length) nl.append(emptyState('globe', '还没有网络记录'));
+
+  renderRecent(s);
+  renderRuntime(s);
+  if (sendInit) renderCurl();
+}
+function emptyState(icon, text, small) { const d = el('li', 'empty'); d.innerHTML = svg(icon, 30, 1.6); d.append(el('span', null, text)); if (small) d.append(el('small', null, small)); return d; }
+function renderRecent(s) {
+  const list = $('recentList'); list.replaceChildren();
+  const rec = Array.isArray(s.recent) ? s.recent : null;
+  $('recentMeta').textContent = rec && rec.length ? `${rec.length} 条` : '';
+  if (!rec) { list.append(emptyState('inbox', s.last_msg_at ? `最近一条：${ago(s.last_msg_at)}` : '还没有收到推送', '升级守护进程后显示推送明细')); return; }
+  if (!rec.length) { list.append(emptyState('inbox', '还没有收到推送', '可以在“推送”页发一条测试')); return; }
+  ensureInfo(rec.map(r => r.to));
+  for (const r of rec) {
+    const li = el('li', 'row'); const m = el('div', 'row-m');
+    const t = el('div', 'row-t'); t.append(el('span', null, r.title || '（无标题）'));
+    if (r.seq === 0) t.append(el('span', 'tag n', '测试'));
+    m.append(t, el('div', 'row-s', `${label(r.to)} · ${ago(r.at)}`));
+    const e = el('div', 'row-e');
+    if (r.ok) e.textContent = Number.isFinite(r.latency_ms) ? `${r.latency_ms} ms` : '已送达';
+    else e.append(el('span', 'tag r', errText(r.err)));
+    li.append(avatar(r.to), m, e); list.append(li);
+  }
+}
+function renderRuntime(s) {
+  const kv = $('runtime'); kv.replaceChildren();
+  const rows = [
+    ['进程', s.pid ? `PID ${s.pid}` : '—'], ['启动于', s.started_at ? clock(s.started_at, true) : '—'],
+    ['重连', Number.isFinite(s.reconnects) ? `${s.reconnects} 次` : '—'], ['心跳无回应', Number.isFinite(s.pong_timeouts) ? `${s.pong_timeouts} 次` : '—'],
+    ['通知进程重启', Number.isFinite(s.notifier_restarts) ? `${s.notifier_restarts} 次` : '—'],
+    ['唤醒定时器', s.alarm_clock === 'boottime_alarm' ? '可唤醒深睡' : s.alarm_clock === 'boottime' ? '不能唤醒深睡（降级）' : '—'],
+    ['网卡活跃事件', s.uevent_active === true ? '已监听' : s.uevent_active === false ? '未监听' : '—'],
+    ['最近错误', s.last_error || '无']
+  ];
+  for (const [k, v] of rows) kv.append(el('dt', null, k), el('dd', null, v));
+  const pl = $('procList'); pl.replaceChildren();
+  const procs = Array.isArray(s.notifiers) ? s.notifiers : [];
+  ensureInfo(procs.map(p => p.pkg));
+  for (const p of procs) {
+    const li = el('li', 'row'); const m = el('div', 'row-m');
+    m.append(el('div', 'row-t', label(p.pkg)), el('div', 'row-s', `uid ${p.uid}${p.user ? ' · 用户 ' + p.user : ''}`));
+    li.append(avatar(p.pkg), m, el('div', 'row-e', p.last_used_at ? ago(p.last_used_at) : '')); pl.append(li);
+  }
+  if (!procs.length) pl.append(emptyState('bell', '暂无常驻的通知进程', '收到推送时按需启动'));
+}
+let busy = false;
 async function refresh() {
-    if (refreshing || document.hidden) return;
-    refreshing = true;
-    try {
-        const value = JSON.parse(await exec(binary + ' status'));
-        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('状态格式异常');
-        render(value); feedback('statusError', '');
-    } catch (e) { render({}); feedback('statusError', e.message, true); }
-    finally { refreshing = false; }
+  if (busy || document.hidden) return;
+  busy = true;
+  try {
+    const s = JSON.parse(await exec(BIN + ' status', 10000));
+    $('homeErr').hidden = true; renderStatus(s);
+  } catch (e) { $('homeErr').textContent = '读取状态失败：' + e.message; $('homeErr').hidden = false; if (!status) renderStatus({running: false}); }
+  finally { busy = false; }
 }
-function poll() {
-    if (document.hidden) return;
-    refresh();
-    if (page === 'logs') readLogs();
-}
-function start() {
-    clearInterval(timer);
-    if (!document.hidden) { poll(); timer = setInterval(poll, 5000); }
-}
-async function readConfig() {
-    if (dirty && !window.confirm('重新读取会丢弃未保存的修改。继续吗？')) return;
-    $('reread').disabled = $('configText').disabled = $('save').disabled = true;
-    try {
-        const text = decode(await exec('base64 ' + data + '/config.toml'));
-        $('configText').value = text;
-        loaded = true; dirty = false; feedback('configResult', '');
-    } catch (e) { feedback('configResult', '读取配置失败 · ' + e.message, true); }
-    finally { $('reread').disabled = false; $('configText').disabled = $('save').disabled = !loaded; }
-}
-for (const button of document.querySelectorAll('nav button')) {
-    button.addEventListener('click', () => {
-        page = button.dataset.page;
-        for (const el of document.querySelectorAll('nav button')) {
-            if (el === button) el.setAttribute('aria-current','page'); else el.removeAttribute('aria-current');
-            $(el.dataset.page).hidden = el !== button;
-        }
-        if (page === 'logs') readLogs();
-        if (page === 'config' && !loaded && !$('reread').disabled) readConfig();
-    });
-}
-$('reread').onclick = readConfig;
-$('configText').oninput = () => { dirty = true; };
-$('configForm').onsubmit = async event => {
-    event.preventDefault();
-    if (!loaded || $('save').disabled) return;
-    $('save').disabled = $('reread').disabled = $('configText').disabled = true;
-    const payload = encode($('configText').value);
-    try {
-        await exec('umask 077; tmp=$(mktemp ' + data + '/.config.XXXXXX) || exit 1; ' +
-            'trap \'rm -f "$tmp"\' EXIT; printf %s \'' + payload + '\' | base64 -d > "$tmp" && ' +
-            'chmod 0600 "$tmp" && mv -f "$tmp" ' + data + '/config.toml');
-        dirty = false; feedback('configResult', '配置已保存，重启服务后生效。');
-    } catch (e) { feedback('configResult', '保存失败，请检查模块目录权限。', true); }
-    finally { $('save').disabled = $('reread').disabled = $('configText').disabled = false; }
+
+/* ---------- tabs & polling ---------- */
+let tab = 'home', pollTimer = 0;
+function schedule() { clearInterval(pollTimer); pollTimer = 0; if (tab === 'home' && !document.hidden) { refresh(); pollTimer = setInterval(refresh, 5000); } }
+for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => {
+  tab = b.dataset.tab;
+  for (const x of document.querySelectorAll('.tabs button')) { x.setAttribute('aria-selected', x === b); $(x.dataset.tab).hidden = x !== b; }
+  window.scrollTo({top: 0});
+  if (tab === 'send') initSend();
+  if (tab === 'config' && !cfgLoaded) loadConfig();
+  if (tab === 'logs') loadLog();
+  schedule();
 };
-$('notifyForm').onsubmit = async event => {
-    event.preventDefault();
-    if ($('notify').disabled) return;
-    const m = Object.fromEntries(new FormData(event.currentTarget));
-    m.op = 'post';
-    const payload = encode(JSON.stringify(m));
-    $('notify').disabled = true;
-    feedback('testResult', '正在等待通知结果…');
-    try {
-        const raw = await exec(binary + ' notify "$(echo \'' + payload + '\' | base64 -d)"', 600000);
-        const result = JSON.parse(raw);
-        if (result.ok !== true) throw new Error(result.err ?? result.msg ?? '返回结果异常');
-        feedback('testResult', '测试通知已发送。');
-    } catch (e) { feedback('testResult', '发送失败 · ' + e.message, true); }
-    finally { $('notify').disabled = false; }
+document.addEventListener('visibilitychange', schedule);
+
+/* ---------- app picker ---------- */
+let installed = null, pickCb = null;
+async function loadInstalled() {
+  if (installed) return installed;
+  let list = has('listPackages') ? bridgeJson('listPackages', 'user') : null;
+  if (!Array.isArray(list)) { try { list = (await exec('pm list packages -3')).split('\n').map(l => l.replace(/^package:/, '').trim()).filter(Boolean); } catch { list = []; } }
+  list = list.map(x => typeof x === 'string' ? x : x?.packageName).filter(Boolean);
+  ensureInfo(list);
+  installed = list.sort((a, b) => label(a).localeCompare(label(b), 'zh-Hans-CN'));
+  return installed;
+}
+async function openPicker(title, cb) {
+  pickCb = cb; $('pickTitle').textContent = title; $('pickQ').value = ''; $('picker').hidden = false;
+  $('pickList').replaceChildren(emptyState('search', '正在读取应用列表…'));
+  await loadInstalled(); renderPick();
+}
+function closePicker() { $('picker').hidden = true; pickCb = null; }
+function renderPick() {
+  const q = $('pickQ').value.trim().toLowerCase(), list = $('pickList'); list.replaceChildren();
+  const hits = installed.filter(p => !q || p.toLowerCase().includes(q) || label(p).toLowerCase().includes(q)).slice(0, 120);
+  if (q && PKG_RE.test(q) && !installed.includes(q)) hits.unshift(q);
+  for (const p of hits) {
+    const b = el('button', 'row btn-row'); b.type = 'button';
+    const m = el('div', 'row-m'); m.append(el('div', 'row-t', label(p)), el('div', 'row-s', p));
+    b.append(avatar(p), m); b.onclick = () => { const cb = pickCb; closePicker(); cb && cb(p); };
+    list.append(b);
+  }
+  if (!hits.length) list.append(emptyState('search', '没有匹配的应用'));
+}
+$('pickQ').oninput = renderPick;
+$('pickClose').onclick = closePicker;
+$('picker').onclick = e => { if (e.target === $('picker')) closePicker(); };
+
+/* ---------- send ---------- */
+const RECENT_KEY = 'xpush.recentApps';
+let target = null, sendInit = false;
+const recentApps = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch { return []; } };
+function setTarget(p) {
+  target = p; ensureInfo([p]);
+  const f = $('appField'); f.replaceChildren();
+  const m = el('div', 'row-m'); m.append(el('div', 'row-t', label(p)), el('div', 'row-s', p));
+  f.append(avatar(p), m, iconEl('right', 18)); renderCurl();
+}
+function renderRecentApps() {
+  const box = $('recentApps'); box.replaceChildren();
+  const list = recentApps().filter(p => p !== target); ensureInfo(list);
+  for (const p of list) { const b = el('button', 'chipbtn'); b.type = 'button'; b.append(avatar(p, true), el('span', null, label(p))); b.onclick = () => { setTarget(p); renderRecentApps(); }; box.append(b); }
+}
+function initSend() {
+  if (sendInit) return; sendInit = true;
+  if (!status) refresh();
+  const first = recentApps()[0];
+  if (first) setTarget(first);
+  else { const f = $('appField'); f.replaceChildren(); const ic = el('span', 'ico'); ic.innerHTML = svg('plus', 20); const m = el('div', 'row-m'); m.append(el('div', 'row-t', '选择应用'), el('div', 'row-s', '通知会以这个应用的名义显示')); f.append(ic, m, iconEl('right', 18)); }
+  renderRecentApps(); renderCurl();
+}
+$('appField').onclick = () => openPicker('以哪个应用的名义', p => { setTarget(p); renderRecentApps(); });
+function serverHttp() { try { const u = new URL((status && status.server) || 'wss://push.example.com/ws'); return `${u.protocol === 'ws:' ? 'http' : 'https'}://${u.host}`; } catch { return 'https://push.example.com'; } }
+function renderCurl() {
+  const body = {to: target || 'tv.danmaku.bili', title: $('tTitle').value || '标题', body: $('tBody').value || undefined, link: $('tLink').value || undefined};
+  $('curl').textContent = `curl ${serverHttp()}/api/send \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d '${JSON.stringify(body).replace(/'/g, "'\\''")}'`;
+}
+for (const id of ['tTitle', 'tBody', 'tLink']) $(id).addEventListener('input', renderCurl);
+$('copyCurl').onclick = async () => { try { await navigator.clipboard.writeText($('curl').textContent); toast('已复制'); } catch { toast('复制失败，请长按选择'); } };
+function showResult(kind, html) { const r = $('sendResult'); r.className = 'result ' + kind; r.innerHTML = html; r.hidden = false; }
+$('sendBtn').onclick = async () => {
+  if (!target) { openPicker('以哪个应用的名义', p => { setTarget(p); renderRecentApps(); }); return; }
+  const title = $('tTitle').value.trim(); if (!title) { $('tTitle').focus(); toast('请填写标题'); return; }
+  const m = {to: target, title, body: $('tBody').value.trim(), link: $('tLink').value.trim()};
+  for (const k of ['body', 'link']) if (!m[k]) delete m[k];
+  $('sendBtn').disabled = true; showResult('wait', svg('send', 18) + '<span>正在发送…</span>');
+  const t0 = performance.now();
+  try {
+    const raw = await exec(`${BIN} notify "$(echo '${b64(JSON.stringify(m))}' | base64 -d)"`, 60000);
+    const res = JSON.parse(raw.trim().split('\n').pop());
+    if (res.ok !== true) throw new Error(errText(res.err));
+    showResult('ok', svg('check', 18) + `<span>已送达 · ${Math.round(performance.now() - t0)} ms</span>`);
+    const r = [target, ...recentApps().filter(p => p !== target)].slice(0, 5); localStorage.setItem(RECENT_KEY, JSON.stringify(r)); renderRecentApps();
+  } catch (e) { showResult('err', svg('alert', 18) + '<span></span>'); $('sendResult').lastChild.textContent = '发送失败：' + e.message; }
+  finally { $('sendBtn').disabled = false; }
 };
-$('restart').onclick = async () => {
-    $('restart').disabled = true;
-    try {
-        const out = await exec('sh /data/adb/modules/xpush/action.sh');
-        feedback('actionResult', out.trim().split('\n')[0] || '已请求重启');
-        await refresh();
-    } catch (e) { feedback('actionResult', e.message, true); }
-    finally { $('restart').disabled = false; }
+
+/* ---------- config ---------- */
+const KNOWN = ['server', 'token', 'module_dir', 'allow_packages', 'log_level', 'hb_initial', 'hb_min', 'hb_step', 'hb_max_mobile', 'hb_max_wifi'];
+const HB = ['hb_initial', 'hb_min', 'hb_step', 'hb_max_mobile', 'hb_max_wifi'];
+let cfgLoaded = false, cfgBase = null, cfgExtra = [], allow = [], logLevel = 'info';
+function parseValue(v) {
+  v = v.trim();
+  if (v[0] === '"') { const m = /^"((?:[^"\\]|\\.)*)"/.exec(v); return m ? JSON.parse('"' + m[1] + '"') : undefined; }
+  if (v[0] === "'") { const e = v.indexOf("'", 1); return e > 0 ? v.slice(1, e) : undefined; }
+  if (v[0] === '[') { const e = v.lastIndexOf(']'); try { return JSON.parse(v.slice(0, e + 1).replace(/'([^']*)'/g, '"$1"').replace(/,\s*]$/, ']')); } catch { return undefined; } }
+  v = v.replace(/\s*#.*$/, '');
+  if (/^-?\d+$/.test(v)) return Number(v);
+  if (v === 'true' || v === 'false') return v === 'true';
+  return v;
+}
+function parseToml(text) {
+  const cfg = {}, extra = [];
+  for (const line of text.split('\n')) {
+    const m = /^\s*([A-Za-z0-9_]+)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    if (KNOWN.includes(m[1])) cfg[m[1]] = parseValue(m[2]); else extra.push(line.trim());
+  }
+  return {cfg, extra};
+}
+function currentCfg() {
+  const c = {server: $('cServer').value.trim(), token: $('cToken').value.trim(), allow_packages: [...allow], log_level: logLevel};
+  if (cfgBase?.module_dir) c.module_dir = cfgBase.module_dir;
+  for (const k of HB) { const v = $('c_' + k).value.trim(); if (v !== '') c[k] = Number(v); }
+  return c;
+}
+function buildToml(c) {
+  const L = ['# XPush 配置（由 WebUI 保存）', `server = ${JSON.stringify(c.server)}`, `token = ${JSON.stringify(c.token)}`];
+  if (c.module_dir) L.push(`module_dir = ${JSON.stringify(c.module_dir)}`);
+  L.push(`allow_packages = ${JSON.stringify(c.allow_packages)}`, `log_level = ${JSON.stringify(c.log_level)}`);
+  for (const k of HB) if (Number.isFinite(c[k])) L.push(`${k} = ${Math.round(c[k])}`);
+  return L.concat(cfgExtra).join('\n') + '\n';
+}
+function fillForm(c) {
+  $('cServer').value = c.server || ''; $('cToken').value = c.token || '';
+  allow = Array.isArray(c.allow_packages) ? c.allow_packages.filter(p => typeof p === 'string') : [];
+  logLevel = c.log_level || 'info';
+  for (const k of HB) $('c_' + k).value = Number.isFinite(c[k]) ? c[k] : '';
+  renderAllow(); renderLogLevel(); checkDirty();
+}
+function renderAllow() {
+  const ul = $('cAllow'); ul.replaceChildren(); ensureInfo(allow);
+  if (!allow.length) { const li = el('li', 'row'); const ic = el('span', 'ico'); ic.innerHTML = svg('shield', 19); const m = el('div', 'row-m'); m.append(el('div', 'row-t', '允许所有应用'), el('div', 'row-s', '添加后只能以列表中的应用名义推送')); li.append(ic, m); ul.append(li); return; }
+  for (const p of allow) {
+    const li = el('li', 'row'); const m = el('div', 'row-m'); m.append(el('div', 'row-t', label(p)), el('div', 'row-s', p));
+    const x = el('button', 'x-btn'); x.type = 'button'; x.setAttribute('aria-label', '移除'); x.innerHTML = svg('x', 18);
+    x.onclick = () => { allow = allow.filter(a => a !== p); renderAllow(); checkDirty(); };
+    li.append(avatar(p), m, x); ul.append(li);
+  }
+}
+function renderLogLevel() { for (const b of $('cLog').children) b.setAttribute('aria-pressed', b.dataset.v === logLevel); }
+for (const b of $('cLog').children) b.onclick = () => { logLevel = b.dataset.v; renderLogLevel(); checkDirty(); };
+$('cAdd').onclick = () => openPicker('添加允许的应用', p => { if (!allow.includes(p)) allow.push(p); renderAllow(); checkDirty(); });
+function checkDirty() { $('saveBar').hidden = !cfgLoaded || JSON.stringify(currentCfg()) === JSON.stringify(cfgBaseNorm()); }
+function cfgBaseNorm() { const c = {server: cfgBase.server || '', token: cfgBase.token || '', allow_packages: Array.isArray(cfgBase.allow_packages) ? cfgBase.allow_packages : [], log_level: cfgBase.log_level || 'info'}; if (cfgBase.module_dir) c.module_dir = cfgBase.module_dir; for (const k of HB) if (Number.isFinite(cfgBase[k])) c[k] = cfgBase[k]; return c; }
+for (const id of ['cServer', 'cToken', ...HB.map(k => 'c_' + k)]) $(id).addEventListener('input', checkDirty);
+async function loadConfig() {
+  $('cfgErr').hidden = true;
+  try {
+    const {cfg, extra} = parseToml(unb64(await exec(`base64 ${DATA}/config.toml`)));
+    cfgBase = cfg; cfgExtra = extra; cfgLoaded = true; fillForm(cfg);
+  } catch (e) { $('cfgErr').textContent = '读取配置失败：' + e.message; $('cfgErr').hidden = false; }
+}
+async function writeConfig(text) {
+  await exec(`umask 077; t=$(mktemp ${DATA}/.cfg.XXXXXX) || exit 1; printf %s '${b64(text)}' | base64 -d > "$t" && chmod 600 "$t" && mv -f "$t" ${DATA}/config.toml || { rm -f "$t"; exit 1; }`);
+}
+function validate(c) {
+  if (!/^wss?:\/\/[^\s/]+/.test(c.server)) return '服务器地址应以 wss:// 开头';
+  if (!c.token) return '设备令牌不能为空';
+  for (const k of HB) if (k in c && !(Number.isInteger(c[k]) && c[k] > 0)) return '心跳参数必须是正整数';
+  return null;
+}
+async function restartService(msg) {
+  const out = await exec(ACTION, 20000).catch(e => { throw e; });
+  toast(msg || (out.trim().split('\n')[0] || '已请求重启'));
+  setTimeout(refresh, 2500);
+}
+$('cSave').onclick = async () => {
+  const c = currentCfg(), bad = validate(c); if (bad) { toast(bad); return; }
+  $('cSave').disabled = true;
+  try { await writeConfig(buildToml(c)); cfgBase = c; checkDirty(); await restartService('已保存，服务已重启'); }
+  catch (e) { toast('保存失败：' + e.message); } finally { $('cSave').disabled = false; }
 };
-document.addEventListener('visibilitychange', start);
-window.addEventListener('pagehide', () => clearInterval(timer));
-window.addEventListener('pageshow', start);
-render({});
-</script></body></html>
+$('cReset').onclick = () => fillForm(cfgBase);
+let tokenShown = false;
+function renderEye() { $('cToken').type = tokenShown ? 'text' : 'password'; $('cEye').innerHTML = svg(tokenShown ? 'eyeOff' : 'eye', 19); }
+$('cEye').onclick = () => { tokenShown = !tokenShown; renderEye(); };
+$('rawFold').addEventListener('toggle', async () => { if ($('rawFold').open) { try { $('cRaw').value = unb64(await exec(`base64 ${DATA}/config.toml`)); } catch (e) { $('cRaw').value = '读取失败：' + e.message; } } else $('cRaw').value = ''; });
+$('cRawSave').onclick = async () => {
+  if (!await confirmBox('保存原始配置？', '将直接覆盖 config.toml，并重启服务。', '保存')) return;
+  try { await writeConfig($('cRaw').value.replace(/\s*$/, '\n')); cfgLoaded = false; await loadConfig(); await restartService('已保存，服务已重启'); } catch (e) { toast('保存失败：' + e.message); }
+};
+
+/* ---------- logs ---------- */
+let logFile = 'xpushd.log', logLvl = 'all', logLines = [];
+function parseLog(line) {
+  let m = /^(\d{9,11})\s+(\w+)\s+(.*)$/.exec(line);
+  if (m) { const lv = m[2].toLowerCase(); return {t: clock(+m[1], true) + ':' + pad(new Date(+m[1] * 1000).getSeconds()), lv: lv === 'warning' ? 'warn' : lv, msg: m[3]}; }
+  m = /^\d{4}-(\d\d-\d\d \d\d:\d\d:\d\d)\s+(.*)$/.exec(line);
+  if (m) { const lv = /fail|error|exit=[1-9]/i.test(m[2]) ? 'warn' : 'info'; return {t: m[1], lv, msg: m[2]}; }
+  return {t: '', lv: /error/i.test(line) ? 'error' : /warn/i.test(line) ? 'warn' : 'info', msg: line};
+}
+function renderLog() {
+  const v = $('logView'); v.replaceChildren();
+  const rows = logLines.filter(l => logLvl === 'all' || (logLvl === 'warn' ? l.lv === 'warn' || l.lv === 'error' : l.lv === 'error'));
+  if (!rows.length) { const d = el('div', 'empty', logLines.length ? '没有符合条件的日志' : '日志为空'); v.append(d); return; }
+  const frag = document.createDocumentFragment();
+  for (const l of rows) { const d = el('div', l.lv); if (l.t) d.append(el('span', 't', l.t)); d.append(document.createTextNode(l.msg)); frag.append(d); }
+  v.append(frag); v.scrollTop = v.scrollHeight;
+}
+async function loadLog() {
+  const btn = $('logRefresh'); btn.classList.add('spin');
+  try { logLines = (await exec(`tail -n 200 ${DATA}/${logFile} 2>/dev/null; true`)).split('\n').filter(Boolean).map(parseLog); }
+  catch (e) { logLines = [{t: '', lv: 'error', msg: '读取失败：' + e.message}]; }
+  finally { btn.classList.remove('spin'); renderLog(); }
+}
+function segBind(id, set) { for (const b of $(id).children) b.onclick = () => { for (const x of $(id).children) x.setAttribute('aria-pressed', x === b); set(b.dataset.v); }; }
+segBind('logSrc', v => { logFile = v; loadLog(); });
+segBind('logLvl', v => { logLvl = v; renderLog(); });
+$('logRefresh').onclick = loadLog;
+$('logCopy').onclick = async () => { try { await navigator.clipboard.writeText(logLines.map(l => (l.t ? l.t + ' ' : '') + l.msg).join('\n')); toast('已复制日志'); } catch { toast('复制失败'); } };
+
+/* ---------- restart ---------- */
+$('restartBtn').onclick = async () => {
+  if (!await confirmBox('重启推送服务？', '连接会断开几秒钟，期间的消息会在重连后补发。', '重启')) return;
+  const b = $('restartBtn'); b.classList.add('spin'); b.disabled = true;
+  try { await restartService(); } catch (e) { toast('重启失败：' + e.message); } finally { setTimeout(() => { b.classList.remove('spin'); b.disabled = false; }, 1200); }
+};
+
+/* ---------- boot ---------- */
+$('mark').innerHTML = svg('bell', 22, 2.2);
+$('restartBtn').innerHTML = svg('restart', 20);
+$('sendBtn').innerHTML = svg('send', 19) + '<span>发送测试通知</span>';
+$('copyCurl').innerHTML = svg('copy', 15) + '<span>复制</span>';
+$('cAdd').innerHTML = svg('plus', 15) + '<span>添加</span>';
+$('logCopy').innerHTML = svg('copy', 17); $('logRefresh').innerHTML = svg('refresh', 17);
+$('pickClose').innerHTML = svg('x', 18); $('searchIco').innerHTML = svg('search', 18);
+for (const id of ['chev1', 'chev2', 'chev3']) $(id).innerHTML = svg('down', 20);
+renderEye();
+schedule();
+</script>
+</body>
+</html>

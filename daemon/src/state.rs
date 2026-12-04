@@ -6,7 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
@@ -155,6 +155,17 @@ pub struct NotifierStatus {
     pub pid: u32,
     pub last_used_at: u64,
 }
+const RECENT_LIMIT: usize = 20;
+#[derive(Serialize)]
+pub struct Recent {
+    pub seq: u64,
+    pub at: u64,
+    pub to: String,
+    pub title: String,
+    pub ok: bool,
+    pub err: Option<String>,
+    pub latency_ms: u64,
+}
 #[derive(Serialize)]
 pub struct Status {
     pub running: bool,
@@ -166,6 +177,7 @@ pub struct Status {
     pub auth_failed: bool,
     pub server: String,
     pub net_key: String,
+    pub net_type: Option<&'static str>,
     pub iface: String,
     pub t_current: Option<u64>,
     #[serde(serialize_with = "status_networks")]
@@ -176,6 +188,7 @@ pub struct Status {
     pub pong_timeouts: u64,
     pub reconnects: u64,
     pub msgs_received: u64,
+    pub recent: VecDeque<Recent>,
     pub msgs_failed: BTreeMap<String, u64>,
     pub last_msg_at: Option<u64>,
     pub notifier_restarts: u64,
@@ -201,6 +214,32 @@ fn status_networks<S: serde::Serializer>(
     map.end()
 }
 impl Status {
+    pub fn record(
+        &mut self,
+        seq: u64,
+        m: &serde_json::Value,
+        err: Option<String>,
+        at_ms: u64,
+        latency_ms: u64,
+    ) {
+        if self.recent.len() == RECENT_LIMIT {
+            self.recent.pop_back();
+        }
+        self.recent.push_front(Recent {
+            seq,
+            at: at_ms / 1000,
+            to: m["to"].as_str().unwrap_or_default().to_owned(),
+            title: m["title"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(40)
+                .collect(),
+            ok: err.is_none(),
+            err,
+            latency_ms,
+        });
+    }
     pub fn new(server: String, alarm: &'static str, nets: Networks) -> Stats {
         Rc::new(RefCell::new(Self {
             running: true,
@@ -212,6 +251,7 @@ impl Status {
             auth_failed: false,
             server,
             net_key: String::new(),
+            net_type: None,
             iface: String::new(),
             t_current: None,
             nets,
@@ -221,6 +261,7 @@ impl Status {
             pong_timeouts: 0,
             reconnects: 0,
             msgs_received: 0,
+            recent: VecDeque::with_capacity(RECENT_LIMIT),
             msgs_failed: Default::default(),
             last_msg_at: None,
             notifier_restarts: 0,
