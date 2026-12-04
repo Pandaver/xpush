@@ -1,15 +1,28 @@
-# nginx 反代配置（push.example.com，宝塔）
+# nginx 反代
 
-容器只监听 `127.0.0.1:18900`，TLS 在 nginx 终结。
+有域名、想让 nginx 持正式证书（例如 Let's Encrypt）对外时使用反代模式。只有公网 IP 时不需要 nginx，见 [README](../README.md#快速开始公网-ip-直连)。
 
-可以直接用宝塔“反向代理”建站（目标 `http://127.0.0.1:18900`，它会自动带上 WebSocket 升级头），然后：
-1. 在“SSL”里申请并开启证书；
-2. 在站点“配置文件”里把 `proxy_send_timeout` 和 `proxy_read_timeout` 从默认的 600s 改成 7200s（**必须**）；
-3. 可选：加上下面的 TLS 会话复用三行。
+服务端始终只提供 HTTPS。反代模式下容器只发布到宿主机回环地址，nginx 反代到 `https://127.0.0.1:18900`；nginx 默认不校验上游证书，所以服务端的自签证书不影响反代。
 
-**宝塔反代建站后请核对管理路径的两个请求头。** `Host` 应保留外部域名，否则浏览器登录可能返回 403。`X-Real-IP` 应由 nginx 覆盖为 `$remote_addr`，否则按 IP 的登录限速会失效或把多个用户计入同一地址。保持后端端口仅在回环地址发布。
+## 1. 服务端
 
-下面是手写配置时的完整参考（`server { … }` 内）：
+在 Compose 目录的 `.env` 里写：
+
+```sh
+XPUSH_LISTEN=127.0.0.1:18900
+XPUSH_MODE=proxy
+```
+
+然后 `docker compose up -d`。`XPUSH_MODE=proxy` 有两个作用：
+
+- 信任 nginx 传来的 `X-Real-IP`，登录限速和下载日志按真实客户端地址计算。直连模式下这个请求头会被忽略，因为任何人都能伪造它。
+- 后台生成的安装包不写公钥指纹，手机按公共 CA 校验 nginx 的证书。
+
+## 2. nginx
+
+**关键：`/ws` 的 `proxy_read_timeout` 和 `proxy_send_timeout` 必须远大于手机的最长心跳间隔（60 分钟）**，否则 nginx 会断开空闲连接，手机只能频繁心跳，耗电成倍增加。
+
+在站点的 `server { … }`（已配置好 443 和证书）里加：
 
 ```nginx
     # TLS 会话复用：手机重连时少一次完整握手
@@ -17,14 +30,12 @@
     ssl_session_timeout 1d;
     ssl_session_tickets on;
 
-    # 手机长连接：超时必须远大于最长心跳间隔（60 分钟），否则 nginx 会断开空闲连接，
-    # 手机只能频繁心跳，耗电成倍增加
     location = /ws {
-        proxy_pass http://127.0.0.1:18900;
+        proxy_pass https://127.0.0.1:18900;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_read_timeout 7200s;
         proxy_send_timeout 7200s;
@@ -32,17 +43,15 @@
     }
 
     location /api/ {
-        proxy_pass http://127.0.0.1:18900;
-        proxy_set_header Host $host;
+        proxy_pass https://127.0.0.1:18900;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         client_max_body_size 128k;
     }
 
-    location = / { proxy_pass http://127.0.0.1:18900; }
-
     location ^~ /pkg/ {
         access_log off;
-        proxy_pass http://127.0.0.1:18900;
+        proxy_pass https://127.0.0.1:18900;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_cache off;
@@ -50,25 +59,52 @@
     }
 
     location = /admin {
-        proxy_pass http://127.0.0.1:18900;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        client_max_body_size 128k;
-    }
-
-    location ^~ /admin/ {
-        proxy_pass http://127.0.0.1:18900;
+        proxy_pass https://127.0.0.1:18900;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         client_max_body_size 128k;
     }
 
-    location = /healthz { proxy_pass http://127.0.0.1:18900; }
+    location ^~ /admin/ {
+        proxy_pass https://127.0.0.1:18900;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        client_max_body_size 128k;
+    }
+
+    location = / { proxy_pass https://127.0.0.1:18900; }
+    location = /healthz { proxy_pass https://127.0.0.1:18900; }
 ```
 
-注意：
-- 如果 `ssl_session_cache` 在 http 块里已有同名配置会冲突，删掉这里那一行即可。
-- 宝塔“反向代理”生成的配置默认 `proxy_read_timeout 600s`，必须改成 7200s；之后若在界面里重新保存反代设置，要再检查一遍。
-- 如果站点开了宝塔防火墙（WAF），其防 CC 规则可能误拦长连接或频繁发送，出问题先对该站点关闭 WAF。
-- 不要给这个站点套 CDN（多数 CDN 的 WebSocket 空闲超时远小于 60 分钟）。
-- 配好后可以这样验证连通（应返回 401）：`curl -i https://push.example.com/ws`
+要求：
+
+- `Host` 必须原样保留浏览器访问时的主机名和端口（所以用 `$http_host` 而不是 `$host`，后者会丢掉非 443 的端口号）。后台按它校验 `Origin`，安装包里的服务器地址也取自它；不对时浏览器登录会返回 403。
+- `X-Real-IP` 必须由 nginx 用 `$remote_addr` 覆盖，不能透传客户端发来的值。
+- 如果 `ssl_session_cache` 在 http 块里已有同名配置会冲突，删掉这里那一行。
+- 用 Caddy、Traefik 等其他反代时，要关闭对上游证书的校验（它们默认会校验，服务端是自签证书），并让 `/ws` 走 HTTP/1.1。
+- 不要给这个站点套 CDN：多数 CDN 的 WebSocket 空闲超时远小于 60 分钟。站点的 WAF / 防 CC 规则可能误拦长连接，出问题先对该站点关闭。
+
+配好后验证（应返回 401）：
+
+```sh
+curl -i https://push.example.com/ws
+```
+
+## 宝塔面板
+
+可以直接用“反向代理”建站，目标 URL 填 `https://127.0.0.1:18900`（它会自动带上 WebSocket 升级头），然后：
+
+1. 在“SSL”里申请并开启证书；
+2. 在站点“配置文件”里把 `proxy_read_timeout`、`proxy_send_timeout` 从默认的 600s 改成 7200s（**必须**）。之后若在界面里重新保存反代设置，要再检查一遍；
+3. 核对 `Host` 和 `X-Real-IP` 两个请求头符合上面的要求。
+
+## 从 v0.3 升级
+
+v0.4.0 起服务端只提供 HTTPS，容器内端口从 8080 改为 8443。升级时：
+
+1. 把 nginx 里所有 `proxy_pass http://127.0.0.1:18900` 改成 `https://`；
+2. `.env` 写上 `XPUSH_LISTEN=127.0.0.1:18900` 和 `XPUSH_MODE=proxy`；
+3. 如果 `data/config.toml` 里写了 `listen = ":8080"`，删掉这一行或改成 `:8443`；
+4. `docker compose up -d`，`nginx -t && nginx -s reload`。
+
+已安装的手机不需要改动。

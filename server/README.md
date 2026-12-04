@@ -2,39 +2,80 @@
 
 服务端把推送写入 SQLite，通过设备主动建立的 WebSocket 下发。HTTP 成功响应表示消息已经入库。要确认手机是否处理成功，请查看送达统计或对应 seq 的 ack 日志。
 
-## 配置和启动
+服务端**只提供 HTTPS**。快速部署见 [根目录 README](../README.md#快速开始公网-ip-直连)，本文是配置和运维细节。
 
-在 Linux 主机进入 `server/`。首次部署时创建数据目录，从模板复制配置。容器使用 UID/GID 65532，需要对绑定挂载的目录有写权限。
+## 部署
 
 ```sh
+mkdir -p /opt/xpush && cd /opt/xpush
+curl -fsSLO https://raw.githubusercontent.com/Pandaver/xpush/main/deploy/docker-compose.yml
 sudo install -d -o 65532 -g 65532 -m 0700 data
-sudo install -o 65532 -g 65532 -m 0600 config.example.toml data/config.toml
-openssl rand -hex 32
-openssl rand -hex 32
-sudoedit data/config.toml
+docker compose up -d
 ```
 
-如需从配置导入凭据，把生成的两个值分别填入 `[[api_tokens]]` 和 `[[devices]]`。每个 token 使用独立的 32 字节随机数，编码为 64 位十六进制。也可以删除示例中的两段表，在管理后台创建凭据。API 名称和设备 ID 各自唯一，token 在整份配置中唯一。
+容器以 UID/GID 65532 运行，绑定挂载的 `data/` 必须归它所有，否则启动时报错（按提示执行 `sudo chown -R 65532:65532 data`）。`data/` 里保存数据库、证书私钥和配置，请整个目录备份。
+
+Compose 读取同目录 `.env` 中的两个变量：
+
+| 变量 | 默认 | 用途 |
+|---|---|---|
+| `XPUSH_LISTEN` | `8443` | 宿主机发布地址，写法同 Compose 的端口映射左半部分，例如 `443`、`127.0.0.1:18900` |
+| `XPUSH_MODE` | 空 | `direct` 或 `proxy`，非空时覆盖配置文件的 `mode` |
+
+更新：`docker compose pull && docker compose up -d`。从源码构建用 `server/docker-compose.yml`（`docker compose -f server/docker-compose.yml up -d --build`，同样读取上面两个变量）。
+
+> 宿主机有 IPv6、而 Docker 网桥没有启用 IPv6 时，IPv6 客户端的连接经 docker-proxy 转发，服务端看到的来源地址都是网桥网关。这会让登录限速把所有 IPv6 访问者算作同一个地址。需要准确的来源地址时，为 Docker 启用 IPv6，或只开放 IPv4。
+
+## 配置
+
+配置文件可以省略。主程序按 `-config`、环境变量 `XPUSH_CONFIG`、`/data/config.toml` 的顺序确定配置路径；文件不存在时全部使用默认值。数据库 `xpush.db`、证书 `tls.crt`/`tls.key` 和模块模板 `module.zip` 都在配置文件所在目录。需要修改时，从 [`config.example.toml`](config.example.toml) 复制为 `data/config.toml`（属主 65532，权限 0600），改完重启服务。
 
 | 配置项 | 默认值 | 用途 |
 |---|---|---|
-| `listen` | `:8080` | 容器内 HTTP 监听地址 |
+| `listen` | `:8443` | 容器内 HTTPS 监听地址 |
+| `mode` | `direct` | `direct`：服务直接暴露在公网；`proxy`：在 nginx 等反代后面，见下文 |
 | `rate_limit_per_min` | `120` | 每个 API token 在任意连续 60 秒内允许的请求数，超额返回 429 |
 | `queue_limit` | `1000` | 每台设备未确认队列的上限，超出时丢弃最旧的 seq |
+| `admin_password_hash` | 无 | 可选，由配置文件管理管理员密码，见下文 |
+| `[[api_tokens]]`、`[[devices]]` | 无 | 可选，启动时导入的凭据。推荐直接在后台创建 |
 
-主程序按 `-config`、环境变量 `XPUSH_CONFIG`、`/data/config.toml` 的顺序选择配置文件。数据库 `xpush.db` 位于配置文件所在目录。修改配置后重启服务。
+**两种模式的区别**
+
+| | `direct` | `proxy` |
+|---|---|---|
+| 适用 | 只有公网 IP，手机和浏览器直接连服务 | 有域名，nginx 持正式证书，反代到 `https://127.0.0.1:<端口>` |
+| 客户端地址 | 只看 TCP 连接的对端地址，忽略 `X-Real-IP` | 信任反代传来的单个 `X-Real-IP` |
+| 安装包 | 写入服务器公钥指纹 `server_pin` | 不写，手机按公共 CA 校验 |
+
+反代配置见 [nginx 反代](../docs/nginx.md)。
+
+## 证书与公钥指纹
+
+首次启动时，若数据目录里 `tls.crt` 和 `tls.key` 都不存在，服务生成一张 ECDSA P-256 自签证书（有效期 100 年）。之后每次启动都复用这对文件；只有其中一个、无法解析或二者不匹配时拒绝启动，不会覆盖。
+
+手机按**公钥指纹**（pin）校验服务器：证书公钥（SubjectPublicKeyInfo）的 SHA-256，写作 `sha256//<base64>`，与 `curl --pinnedpubkey` 的格式相同。查看方式：
 
 ```sh
-docker compose up -d --build
-curl -fsS http://127.0.0.1:18900/healthz
-docker compose logs -f xpush
+docker compose exec xpush xpush-server show-pin
+docker compose logs xpush | grep listening     # 日志里的 pin 和 cert_sha256
 ```
 
-镜像可在 linux/arm64 和 linux/amd64 上构建。Compose 仅将 HTTP 发布到宿主机回环地址的 18900 端口。公网客户端使用 TLS 域名，反代的 WebSocket 空闲超时需要覆盖手机的最长心跳间隔。[Nginx 配置](../docs/nginx.md)
+`cert_sha256` 是整张证书的指纹，格式与浏览器证书详情一致，第一次在浏览器里确认证书时可以对照。
+
+- **不要丢失或更换 `tls.key`**。pin 写在每台手机的配置里，换了私钥，所有直连的手机都会拒绝连接，需要重新安装安装包或手动修改 `server_pin`。
+- 也可以换成自己的证书（例如有域名时直接用正式证书、不经过 nginx）：把证书链和私钥以 PEM 格式放到 `tls.crt`、`tls.key`，重启服务。pin 按第一张（叶子）证书计算。注意证书续期时如果换了私钥，pin 会变；直连模式下请保持私钥不变（例如 certbot 的 `--reuse-key`），或改用反代模式。
 
 ## 开启管理后台
 
-首次部署后，在服务启动的 **30 分钟内**打开 `https://<域名>/`，会自动跳转到 `/admin/`。设置管理员密码后会自动登录。密码至少 10 个 Unicode 码点，UTF-8 编码最多 1024 字节。错过窗口时，在 Compose 目录执行 `docker compose restart xpush`，然后重新打开页面。
+首次部署后，在服务启动的 **30 分钟内**打开 `https://<服务器地址>/`，会自动跳转到 `/admin/`。设置页需要填写**初始化口令**，它只在启动日志里：
+
+```sh
+docker compose logs xpush | grep setup_token
+```
+
+口令防止服务暴露在公网时被别人抢先设置密码，只保存在内存中，每次重启都会更换。设置管理员密码后会自动登录。密码至少 10 个 Unicode 码点，UTF-8 编码最多 1024 字节。错过窗口时，在 Compose 目录执行 `docker compose restart xpush`，然后用新口令重新设置。
+
+直连模式下浏览器会提示证书不受信任，确认 `cert_sha256` 与浏览器显示的证书指纹一致后继续访问即可。
 
 网页设置的密码以 PBKDF2 哈希保存在数据库中，服务重启后继续生效。在后台修改密码需要输入当前密码。修改成功后，当前浏览器取得新会话，其他会话全部失效。
 
@@ -53,20 +94,24 @@ IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose 
 
 容器未运行时，将管道中的 `docker compose exec -T xpush xpush-server hash-password` 换成 `docker compose run --rm -T xpush hash-password`。把输出放进 `data/config.toml` 顶部的 `admin_password_hash = '…'`，放在任何 `[[...]]` 段之前，然后运行 `docker compose restart xpush`。更换密码哈希并重启后，旧会话失效。
 
-升级时停服备份整个数据目录，再用新版镜像启动。服务会将旧 SQLite 库迁至版本 2，并在每次启动时导入配置中尚未入库的凭据。数据库只保存 token 的 SHA-256 和供辨认的前六位。已有记录保留后台设置和作废状态。设备重置后，旧配置不会覆盖新凭据。在后台确认导入后，建议从配置中删除 `[[api_tokens]]` 和 `[[devices]]` 明文段。此后在后台创建、修改和作废凭据均即时生效。回退旧服务须恢复升级前的数据库备份。
+升级时停服备份整个数据目录，再用新版镜像启动。服务会自动迁移旧的 SQLite 库，并在每次启动时导入配置中尚未入库的凭据。数据库只保存 token 的 SHA-256 和供辨认的前六位。已有记录保留后台设置和作废状态。设备重置后，旧配置不会覆盖新凭据。在后台确认导入后，建议从配置中删除 `[[api_tokens]]` 和 `[[devices]]` 明文段。此后在后台创建、修改和作废凭据均即时生效。回退旧服务须恢复升级前的数据库备份。从 0.3.x 升级的注意事项见 [CHANGELOG](../CHANGELOG.md)。
 
 ## 设备安装包
 
-把支持 `preset.toml` 的通用模块包放在配置文件同目录的 `module.zip`。默认挂载位置是宿主机 `data/module.zip`、容器内 `/data/module.zip`，容器用户 65532 需要读取权限。模板最大 32 MiB，根目录的 `module.prop` 须包含 `id=xpush`、`version` 和整数 `versionCode`。更新模块时，用新文件替换旧文件，服务会自动读取，无需重启。
+镜像内置与自身版本配套的模块包（`/usr/local/share/xpush/module.zip`），开箱即可生成安装包。要换成别的版本，把模块包放到数据目录的 `module.zip`（宿主机 `data/module.zip`，容器用户 65532 需要读取权限），它存在时优先使用，且无效时不会回退到内置包。模板最大 32 MiB，根目录的 `module.prop` 须包含 `id=xpush`、`version` 和整数 `versionCode`。替换文件后服务自动读取，无需重启。
 
-后台添加设备或重置令牌时，会同时返回设备令牌和一个 30 分钟有效的一次性下载链接。下载的 ZIP 已写入该设备的令牌和 WebSocket 地址。首次下载成功后，浏览器可在 2 分钟内再下载两次，且仍受原截止时间限制。设备重置、作废或服务重启都会使原链接失效。链接和下载的 ZIP 都应只交给对应设备的持有人。没有可用模板时，仍可复制令牌手动配置。
+后台添加设备或重置令牌时，会同时返回设备令牌和一个 30 分钟有效的一次性下载链接。下载的 ZIP 已写入该设备的令牌和 WebSocket 地址，直连模式下还有服务器公钥指纹。首次下载成功后，浏览器可在 2 分钟内再下载两次，且仍受原截止时间限制。设备重置、作废或服务重启都会使原链接失效。链接和下载的 ZIP 都应只交给对应设备的持有人。没有可用模板时，仍可复制令牌手动配置。
+
+直连模式下，请用 Chrome、Firefox 等浏览器打开下载链接；微信等应用的内置浏览器可能无法从自签证书的网站下载文件。
 
 ## HTTP 调用
 
-下面的 Bash 示例在宿主机执行。`API_TOKEN` 使用 API 凭据。`/ws` 使用设备凭据，两者均通过 `Authorization: Bearer` 请求头传递。`GET /healthz` 免鉴权。
+下面的 Bash 示例在 Compose 目录执行，`curl` 被包装为自动带上 `-k --pinnedpubkey`（自签证书没有 CA 可校验，`-k` 跳过 CA 校验，pin 保证连的是这台服务器）。`API_TOKEN` 使用 API 凭据。`/ws` 使用设备凭据，两者均通过 `Authorization: Bearer` 请求头传递。`GET /healthz` 免鉴权。
 
 ```sh
-BASE=http://127.0.0.1:18900
+BASE=https://127.0.0.1:8443        # 即 XPUSH_LISTEN 的发布地址，反代部署为 https://127.0.0.1:18900
+PIN=$(docker compose exec -T xpush xpush-server show-pin)
+curl() { command curl -k --pinnedpubkey "$PIN" "$@"; }
 read -rsp 'API token> ' API_TOKEN; echo
 AUTH="Authorization: Bearer $API_TOKEN"
 
@@ -113,10 +158,10 @@ curl -fsS "$BASE/api/stats" -H "$AUTH"
 read -rsp 'Device token> ' XPUSH_DEVICE_TOKEN; echo
 export XPUSH_DEVICE_TOKEN
 docker compose exec -e XPUSH_DEVICE_TOKEN xpush xpush-client \
-  -url ws://127.0.0.1:8080/ws -ping 60s
+  -url wss://127.0.0.1:8443/ws -pin "$(docker compose exec -T xpush xpush-server show-pin)" -ping 60s
 ```
 
-客户端也接受 `-token "$XPUSH_DEVICE_TOKEN"`。同一设备的新客户端连接会替换现有连接，联调时可配置单独的设备 ID 和 token。
+客户端也接受 `-token "$XPUSH_DEVICE_TOKEN"`。`-pin` 只按公钥指纹校验服务器；调试时也可以用 `-insecure` 完全不校验，两者不能同时使用。同一设备的新客户端连接会替换现有连接，联调时可配置单独的设备 ID 和 token。
 
 ## 本地验证
 
