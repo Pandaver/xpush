@@ -4,6 +4,8 @@ target/
 **/target/
 notifier/out/
 server/data/
+deploy/data/
+server/bundle/*.zip
 *.log
 # secrets: only *.example.* files are committed
 config.toml

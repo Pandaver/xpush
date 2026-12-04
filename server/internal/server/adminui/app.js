@@ -5,7 +5,7 @@
 
 const $ = id => document.getElementById(id);
 const S = {
-  version: '', pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, tokens: null, devices: null, icons: null,
+  server: null, pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, tokens: null, devices: null, icons: null,
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
 };
 
@@ -47,6 +47,7 @@ const ICONS = {
   devices: '<rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M11 18.5h2"/>',
   send: '<path d="M21.5 2.5 10.6 13.4M21.5 2.5l-6.9 19-4-8.1-8.1-4z"/>',
   icons: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.5-4.5L5 21"/>',
+  github: '<path fill="currentColor" stroke="none" transform="scale(1.5)" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.44 7.44 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
@@ -152,6 +153,7 @@ const RESULT = {
 const resultText = r => RESULT[r] || r || '失败';
 const ERR = {
   network: '连不上服务器，请检查网络', unauthorized: '登录已失效，请重新登录', bad_password: '密码不对', admin_disabled: '后台尚未启用',
+  bad_setup_token: '初始化口令有误，请核对最近一次启动日志中的口令。',
   setup_required: '请先设置管理员密码', setup_expired: '设置时间已过，请重启服务后再试', already_set: '管理员密码已经设置过了，请直接登录',
   invalid_password: '密码至少 10 个字符', password_managed_by_config: '密码写在服务器的 config.toml 里（admin_password_hash），请在那里修改',
   bad_origin: '请求来源不正确，请刷新页面后重试', invalid_input: '输入格式不正确', unsupported_content_type: '请求格式不正确',
@@ -186,7 +188,7 @@ async function api(method, path, body) {
   try { data = await res.json(); } catch { /* empty or non-JSON body */ }
   if (!res.ok) {
     const code = (data && data.error) || `http_${res.status}`;
-    if (code === 'unauthorized' && path !== 'session' && path !== 'login') showLogin('登录已失效，请重新登录');
+    if (code === 'unauthorized' && path !== 'session' && path !== 'server' && path !== 'login') showLogin('登录已失效，请重新登录');
     if (code === 'setup_required' || code === 'setup_expired') showSetup(code, data);
     throw new ApiError(code, res.status, data);
   }
@@ -374,7 +376,7 @@ function authScreen(mode, message = '') {
   const err = $(mode === 'setup' ? 'setup-err' : 'login-err');
   err.textContent = message; err.hidden = !message;
   document.title = 'XPush 管理后台';
-  const focus = { login: 'login-pw', setup: 'setup-pw' }[mode];
+  const focus = { login: 'login-pw', setup: 'setup-token' }[mode];
   if (focus) setTimeout(() => $(focus).focus(), 0);
 }
 function showLogin(message = '') { authScreen('login', message); }
@@ -394,7 +396,7 @@ function showSetup(code, data) {
 function showApp() {
   $('login').hidden = true;
   $('app').hidden = false;
-  $('ver').textContent = S.version ? `管理后台 · v${S.version}` : '管理后台';
+  $('ver').textContent = `管理后台 · v${S.server.version}`;
   S.page = '';
   showPage(currentPage());
   clearInterval(S.timer);
@@ -406,6 +408,7 @@ async function boot() {
   for (const el of [$('nav'), $('tabbar')]) {
     el.replaceChildren(...Object.entries(PAGES).map(([k, p]) => h('a', { href: '#/' + k, 'data-page': k }, icon(k, 20), h('span', {}, p.nav))));
   }
+  for (const link of document.querySelectorAll('.github')) link.prepend(icon('github', 20));
   $('logout').prepend(icon('logout'));
   $('logout-m').append(icon('logout', 20));
   $('chpw').prepend(icon('lock'));
@@ -426,8 +429,8 @@ async function boot() {
   }
 }
 async function enterApp() {
-  const s = await api('GET', 'session');
-  S.version = s.version || '';
+  const [s, server] = await Promise.all([api('GET', 'session'), api('GET', 'server')]);
+  S.server = server;
   S.pwSource = s.password_source || '';
   for (const b of [$('chpw'), $('chpw-m')]) b.hidden = S.pwSource === 'config';
   showApp();
@@ -458,7 +461,8 @@ async function setup(e) {
   if (pw.value !== pw2.value) return fail('两次输入的密码不一致');
   setBusy(b, true);
   try {
-    await api('POST', 'setup', { password: pw.value });
+    await api('POST', 'setup', { password: pw.value, token: $('setup-token').value.trim() });
+    $('setup-token').value = '';
     pw.value = pw2.value = '';
     clearInterval(S.setupTimer);
     await enterApp();
@@ -575,7 +579,13 @@ function failuresCard(f) {
 }
 function serverCard(s) {
   return h('section', { class: 'card' }, cardHead('服务器'), h('div', { class: 'card-body' }, h('dl', { class: 'kv' },
-    h('dt', {}, '版本'), h('dd', {}, `v${s.version}`),
+    h('dt', {}, '模式'), h('dd', {}, S.server.mode === 'proxy' ? '反代' : '直连'),
+    h('dt', {}, '版本'), h('dd', {}, `v${S.server.version}`),
+    S.server.pin && [
+      h('dt', {}, '公钥指纹（pin）'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.pin),
+        btn('复制', { kind: 'sm', icon: 'copy', onClick: () => copy(S.server.pin, '已复制公钥指纹') })),
+      h('dt', {}, '证书指纹'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.cert_sha256),
+        h('small', { class: 'fingerprint-hint' }, '可与浏览器证书详情中的 SHA-256 指纹核对。'))],
     h('dt', {}, '已运行'), h('dd', { title: fmtFull(s.started_at) }, dur(Date.now() - s.started_at)),
     h('dt', {}, '接口限流'), h('dd', {}, `每个令牌 ${fmtNum(s.rate_limit_per_min)} 次/分钟`),
     h('dt', {}, '队列上限'), h('dd', {}, `每台设备 ${fmtNum(s.queue_limit)} 条`),
@@ -896,9 +906,16 @@ function tokenForm(t = {}) {
   }
   return { el, value, focus: () => setTimeout(() => name.focus(), 0) };
 }
+function curlEndpoint() {
+  const url = location.origin + '/api/send';
+  return S.server.pin ? `${url} -k --pinnedpubkey '${S.server.pin}'` : url;
+}
+function curlHint() {
+  return S.server.pin ? '自签证书没有 CA 可校验：-k 跳过 CA 校验，--pinnedpubkey 只认这台服务器的公钥，两者一起用。' : '';
+}
 function curlExample(token, pkg) {
   const body = JSON.stringify({ to: pkg || DEFAULT_PKG, title: '你好', body: '来自 XPush 的推送' });
-  return `curl ${location.origin}/api/send \\\n  -H 'Authorization: Bearer ${token}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${body}'`;
+  return `curl ${curlEndpoint()} \\\n  -H 'Authorization: Bearer ${token}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${body}'`;
 }
 function createToken() {
   const f = tokenForm();
@@ -912,7 +929,7 @@ function createToken() {
           title: '令牌已创建', wide: true,
           body: [banner('warn', strong('完整令牌只显示这一次。'), '关闭这个窗口后就再也看不到了，请现在复制保存。'),
             field('令牌', codeBox(res.token, 'secret')),
-            field('调用示例', codeBox(curlExample(res.token, res.item.packages[0])))],
+            field('调用示例', codeBox(curlExample(res.token, res.item.packages[0])), curlHint())],
           actions: [{ label: '我已保存', primary: true }],
         }), 0);
       },
@@ -943,7 +960,7 @@ function revokeToken(t) {
 
 /* ---------------- devices ---------------- */
 const DEV_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
-const wsURL = () => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+const wsURL = () => `wss://${location.host}/ws`;
 function renderDevices() {
   const active = S.devices.filter(d => !d.revoked_at), revoked = S.devices.filter(d => d.revoked_at);
   const out = [h('p', { class: 'page-intro' }, '每台手机用自己的设备令牌连接服务器。添加设备后，把生成的配置填到手机上的 XPush 里。')];
@@ -980,12 +997,16 @@ function deviceCard(d) {
         : [S.module ? btn('生成安装包', { kind: 'sm', icon: 'download', onClick: () => resetDevice(d) }) : btn('重置令牌', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) }),
           btn('作废', { kind: 'sm danger', onClick: () => revokeDevice(d) })]));
 }
-function phoneConfig(token) { return `server = "${wsURL()}"\ntoken = "${token}"`; }
-function manualSteps(token) {
-  return [field('手机配置', codeBox(phoneConfig(token), 'secret')),
+function phoneConfig(token, pin) {
+  const lines = [`server = "${wsURL()}"`, `token = "${token}"`];
+  if (pin) lines.push(`server_pin = "${pin}"`);
+  return lines.join('\n');
+}
+function manualSteps(token, pin) {
+  return [field('手机配置', codeBox(phoneConfig(token, pin), 'secret'), pin && '服务器使用自签证书，手机按这个公钥指纹校验。'),
     h('ol', { class: 'steps' },
       h('li', {}, '在手机上打开 KernelSU 管理器 → 模块 → XPush → WebUI → 配置。'),
-      h('li', {}, '填入上面的服务器地址和设备令牌，保存后点“立即重启”。'),
+      h('li', {}, '按上面的配置填写各项，保存后点“立即重启”。'),
       h('li', {}, '也可以直接写进 ', h('code', {}, '/data/adb/xpush/config.toml'), '，然后重启服务。'))];
 }
 function packagePanel(pkg) {
@@ -1005,6 +1026,7 @@ function packagePanel(pkg) {
         h('li', {}, '用手机扫二维码下载安装包', pkg.version ? `（${pkg.version}）` : '', '；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
         h('li', {}, '打开 KernelSU 管理器 → 模块 → 从本地安装，选中刚下载的 zip。'),
         h('li', {}, '首次安装的手机重启后开始推送；已经装过 XPush 的手机装完立即改用新令牌。')),
+      S.server.pin && h('p', { class: 'field-hint' }, '请用 Chrome、Firefox 等浏览器打开下载链接。微信等应用内置浏览器可能无法从自签证书的网站下载。'),
       h('div', { class: 'form-actions' },
         h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
         btn('复制链接', { icon: 'copy', onClick: () => copy(url, '已复制下载链接') })),
@@ -1012,8 +1034,8 @@ function packagePanel(pkg) {
 }
 function showDeviceSecret(title, res) {
   const body = res.package
-    ? [packagePanel(res.package), h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), '不用安装包，手动配置'), h('div', { class: 'stack' }, manualSteps(res.token)))]
-    : [banner('warn', strong('设备令牌只显示这一次。'), '关闭这个窗口后就看不到了。'), ...manualSteps(res.token)];
+    ? [packagePanel(res.package), h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), '不用安装包，手动配置'), h('div', { class: 'stack' }, manualSteps(res.token, res.server_pin)))]
+    : [banner('warn', strong('设备令牌只显示这一次。'), '关闭这个窗口后就看不到了。'), ...manualSteps(res.token, res.server_pin)];
   openDialog({ title, wide: true, body, actions: [{ label: '完成', primary: true }] });
 }
 function addDevice() {
@@ -1089,7 +1111,7 @@ function sendPayload(f, cancel) {
 }
 function curlFor(f) {
   const json = JSON.stringify(sendPayload({ ...f, to: f.to || DEFAULT_PKG, title: f.title || '标题' }, false)).replace(/'/g, `'\\''`);
-  return `curl ${location.origin}/api/send \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d '${json}'`;
+  return `curl ${curlEndpoint()} \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d '${json}'`;
 }
 function renderSend() {
   const f = S.sendForm || (S.sendForm = {
@@ -1221,7 +1243,7 @@ function renderSend() {
       h('section', { class: 'card' }, cardHead('通知预览', '示意，实际样式取决于手机'), h('div', { class: 'card-body notif-wrap' }, preview)),
       resultCard,
       h('section', { class: 'card' }, cardHead('用命令行发送'), h('div', { class: 'card-body stack' }, curl,
-        h('span', { class: 'field-hint' }, '把 ', h('code', {}, '<API_TOKEN>'), ' 换成“令牌”页里创建的令牌。'))),
+        h('span', { class: 'field-hint' }, '把 ', h('code', {}, '<API_TOKEN>'), ' 换成“令牌”页里创建的令牌。', curlHint()))),
       pkgList));
 }
 

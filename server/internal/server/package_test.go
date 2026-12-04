@@ -69,6 +69,7 @@ func packageAdmin(t *testing.T) *adminClient {
 		t.Fatal("module must be next to the selected config", err)
 	}
 	a.app.cfg.ModulePath = cfg.ModulePath
+	a.app.cfg.Mode = "proxy"
 	return a
 }
 
@@ -86,12 +87,24 @@ func issueForTest(t *testing.T, a *adminClient, path, body, origin string) (stri
 		}
 	})
 	result := decode[struct {
-		Item    json.RawMessage
-		Token   string
-		Package json.RawMessage
+		Item      json.RawMessage
+		Token     string
+		ServerPin json.RawMessage `json:"server_pin"`
+		Package   json.RawMessage
 	}](t, w.Body.Bytes())
 	if len(result.Item) == 0 || len(result.Token) != 64 || len(result.Package) == 0 {
 		t.Fatal("incomplete device response")
+	}
+	if len(result.ServerPin) == 0 {
+		t.Fatal("missing server_pin")
+	}
+	pin := decode[*string](t, result.ServerPin)
+	if a.app.cfg.Mode == "direct" {
+		if pin == nil || *pin != a.app.cfg.Pin {
+			t.Fatal("wrong device pin")
+		}
+	} else if pin != nil {
+		t.Fatal("unexpected device pin")
 	}
 	p := decode[*packageOffer](t, result.Package)
 	if p != nil {
@@ -154,7 +167,7 @@ func TestModuleAvailability(t *testing.T) {
 		updated := at.Add(time.Duration(10+i) * time.Second)
 		writeModule(t, path, data, updated)
 		info := decode[moduleInfo](t, a.call(t, "GET", "/admin/api/module", "", 200).Body.Bytes())
-		if info != (moduleInfo{Version: version, VersionCode: 6, Bytes: int64(len(data)), UpdatedAt: updated.UnixMilli()}) {
+		if info != (moduleInfo{Source: "data", Version: version, VersionCode: 6, Bytes: int64(len(data)), UpdatedAt: updated.UnixMilli()}) {
 			t.Fatal("incorrect template metadata", info)
 		}
 		_, p := issueForTest(t, a, "/admin/api/devices/one/reset", "", "")
@@ -186,7 +199,7 @@ func rawEntry(t *testing.T, f *zip.File) []byte {
 	return data
 }
 
-func checkPackage(t *testing.T, w *httptest.ResponseRecorder, template []byte, filename, addr, secret string) {
+func checkPackage(t *testing.T, w *httptest.ResponseRecorder, template []byte, filename, addr, secret, pin string) {
 	t.Helper()
 	if w.Header().Get("Content-Disposition") != `attachment; filename="xpush-`+filename+`.zip"` ||
 		w.Header().Get("Content-Type") != "application/zip" || w.Header().Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
@@ -215,7 +228,11 @@ func checkPackage(t *testing.T, w *httptest.ResponseRecorder, template []byte, f
 		}
 		data, err := io.ReadAll(r)
 		r.Close()
-		if err != nil || string(data) != fmt.Sprintf("server = %q\ntoken = %q\n", addr, secret) {
+		want := fmt.Sprintf("server = %q\ntoken = %q\n", addr, secret)
+		if pin != "" {
+			want += fmt.Sprintf("server_pin = %q\n", pin)
+		}
+		if err != nil || string(data) != want {
 			t.Fatal("incorrect preset contents")
 		}
 	}
@@ -228,7 +245,7 @@ func TestPackageDeviceLifecycle(t *testing.T) {
 	writeModule(t, a.app.cfg.ModulePath, data, time.Now())
 	var secrets []string
 	var previous *packageOffer
-	for i, origin := range []string{"http", "https", ""} {
+	for i, origin := range []string{"https", "", "https"} {
 		path, body := "/admin/api/devices/phone/reset", ""
 		if i == 0 {
 			path, body = "/admin/api/devices", `{"id":"phone"}`
@@ -241,10 +258,7 @@ func TestPackageDeviceLifecycle(t *testing.T) {
 			download(t, a.app, "GET", previous.URL, 404)
 		}
 		addr := "wss://push.example:8443/ws"
-		if origin == "http" {
-			addr = "ws://push.example:8443/ws"
-		}
-		checkPackage(t, download(t, a.app, "GET", p.URL, 200), data, "phone", addr, token)
+		checkPackage(t, download(t, a.app, "GET", p.URL, 200), data, "phone", addr, token, "")
 		secrets = append(secrets, token, strings.TrimPrefix(p.URL, "/pkg/"))
 		previous = p
 	}
@@ -383,5 +397,81 @@ func TestPackageCapacityAndCleanup(t *testing.T) {
 	a.app.Cleanup(t.Context())
 	if len(links) != 990 || links[keys[1]] != nil || links[keys[11]] == nil {
 		t.Fatal("hourly cleanup retained expired links or removed live links")
+	}
+}
+
+func TestBuiltinAndDataTemplateSwitch(t *testing.T) {
+	a := packageAdmin(t)
+	a.signIn(t)
+	path := a.app.cfg.ModulePath
+	builtin := filepath.Join(t.TempDir(), "bundle.zip")
+	a.app.cfg.BuiltinModulePath = builtin
+	const endpoint = "/admin/api/module"
+	a.call(t, "GET", endpoint, "", 404)
+	data := moduleZIP(t, properties)
+	writeModule(t, builtin, data, time.Now())
+	check := func(source string) {
+		t.Helper()
+		got := decode[moduleInfo](t, a.call(t, "GET", endpoint, "", 200).Body.Bytes())
+		if got.Source != source || got.Version != "v0.2.3" {
+			t.Fatal(got)
+		}
+	}
+	check("builtin")
+	// Identical inode, size and modification time; only the selected path changes.
+	if err := os.Link(builtin, path); err != nil {
+		t.Fatal(err)
+	}
+	check("data")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	writeModule(t, path, []byte("damaged"), time.Now())
+	errorCode(t, a.call(t, "GET", endpoint, "", 404).Body.Bytes(), "no_module")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check("builtin")
+	writeModule(t, builtin, []byte("damaged"), time.Now())
+	a.call(t, "GET", endpoint, "", 404)
+}
+
+func TestServerInfoAndDevicePin(t *testing.T) {
+	for _, mode := range []string{"direct", "proxy"} {
+		t.Run(mode, func(t *testing.T) {
+			a := packageAdmin(t)
+			a.app.cfg.Mode = mode
+			a.app.cfg.Pin = "sha256//" + strings.Repeat("A", 43) + "="
+			a.app.cfg.CertSHA256 = strings.Repeat("AB:", 31) + "AB"
+			a.call(t, "GET", "/admin/api/server", "", 401)
+			a.signIn(t)
+			got := decode[map[string]*string](t, a.call(t, "GET", "/admin/api/server", "", 200).Body.Bytes())
+			if len(got) != 4 || got["mode"] == nil || *got["mode"] != mode || got["version"] == nil || *got["version"] != "0.4.0" {
+				t.Fatal("wrong server metadata")
+			}
+			for key, want := range map[string]string{"pin": a.app.cfg.Pin, "cert_sha256": a.app.cfg.CertSHA256} {
+				value, ok := got[key]
+				if !ok || (mode == "direct" && (value == nil || *value != want)) || (mode == "proxy" && value != nil) {
+					t.Fatal("wrong", key)
+				}
+			}
+			data := moduleZIP(t, properties)
+			writeModule(t, a.app.cfg.ModulePath, data, time.Now())
+			pin := ""
+			if mode == "direct" {
+				pin = a.app.cfg.Pin
+			}
+			for _, path := range []string{"/admin/api/devices", "/admin/api/devices/phone/reset"} {
+				body := ""
+				if path == "/admin/api/devices" {
+					body = `{"id":"phone"}`
+				}
+				token, p := issueForTest(t, a, path, body, "https")
+				if p == nil {
+					t.Fatal("missing package")
+				}
+				checkPackage(t, download(t, a.app, "GET", p.URL, 200), data, "phone", "wss://push.example:8443/ws", token, pin)
+			}
+		})
 	}
 }

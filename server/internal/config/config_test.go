@@ -11,6 +11,7 @@ import (
 )
 
 func TestLoad(t *testing.T) {
+	t.Setenv("XPUSH_MODE", "")
 	path := filepath.Join(t.TempDir(), "config.toml")
 	newKey := func() string { var b [32]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
 	api, device := newKey(), newKey()
@@ -23,7 +24,7 @@ func TestLoad(t *testing.T) {
 	}
 	write(body)
 	c, err := Load(path)
-	if err != nil || c.Listen != ":8080" || c.RateLimit != 120 || c.QueueLimit != 1000 || c.Devices[0].ID != "phone" {
+	if err != nil || c.Listen != ":8443" || c.RateLimit != 120 || c.QueueLimit != 1000 || c.Devices[0].ID != "phone" {
 		t.Fatal("invalid defaults", err)
 	}
 	for _, bad := range []string{strings.Replace(body, device, api, 1), strings.Replace(body, api, "<placeholder>", 1), "rate_limit_per_min=0\n" + body, "queue_limit=-1\n" + body, "unknown_key=7\n" + body, "token='" + api + "\n", body + "[[devices]]\nid='phone'\ntoken='" + newKey() + "'\n"} {
@@ -31,5 +32,42 @@ func TestLoad(t *testing.T) {
 		if _, err := Load(path); err == nil || strings.Contains(err.Error(), api) {
 			t.Fatal("expected redacted configuration error")
 		}
+	}
+}
+
+func TestMissingConfigAndModeOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "custom.toml")
+	t.Setenv("XPUSH_MODE", "")
+	c, err := Load(path)
+	if err != nil || !c.Missing || c.Mode != ModeDirect || c.Listen != ":8443" || c.ModulePath != filepath.Join(filepath.Dir(path), "module.zip") {
+		t.Fatal(c, err)
+	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("mode='proxy'")
+	c, err = Load(path)
+	if err != nil || c.Mode != ModeProxy || c.Missing {
+		t.Fatal(c, err)
+	}
+	t.Setenv("XPUSH_MODE", "direct")
+	c, err = Load(path)
+	if err != nil || c.Mode != ModeDirect {
+		t.Fatal(c, err)
+	}
+	t.Setenv("XPUSH_MODE", "invalid")
+	if _, err = Load(path); err == nil {
+		t.Fatal("accepted invalid XPUSH_MODE")
+	}
+	t.Setenv("XPUSH_MODE", "")
+	write("mode='invalid'")
+	if _, err = Load(path); err == nil {
+		t.Fatal("accepted invalid mode")
+	}
+	if _, err = Load(filepath.Dir(path)); err == nil {
+		t.Fatal("treated configuration read error as missing")
 	}
 }

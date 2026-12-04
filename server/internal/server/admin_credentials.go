@@ -279,8 +279,9 @@ func (s *Server) changeDevice(r *http.Request, rt adminRoute, name string, creat
 	if out.Secret != "" {
 		return struct {
 			mutation
-			Package *packageOffer `json:"package"`
-		}{out, s.offerPackage(r, id, out.Secret)}, nil
+			ServerPin *string       `json:"server_pin"`
+			Package   *packageOffer `json:"package"`
+		}{out, s.directValue(s.cfg.Pin), s.offerPackage(r, id, out.Secret)}, nil
 	}
 	return out, nil
 }

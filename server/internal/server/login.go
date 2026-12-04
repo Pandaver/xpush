@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"log/slog"
@@ -25,8 +26,8 @@ type loginLimiter struct {
 	global []time.Time
 }
 
-func clientIP(r *http.Request) string {
-	if h := r.Header.Values("X-Real-IP"); len(h) == 1 {
+func (s *Server) clientIP(r *http.Request) string {
+	if h := r.Header.Values("X-Real-IP"); s.cfg.Mode == config.ModeProxy && len(h) == 1 {
 		if ip, err := netip.ParseAddr(h[0]); err == nil {
 			return ip.Unmap().String()
 		}
@@ -124,12 +125,9 @@ func readPassword(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func (s *Server) verifyPasswordLocked(w http.ResponseWriter, r *http.Request, password string) bool {
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	ok, wait := s.login.verifyLocked(ip, func() bool { return password != "" && s.password.hash.Matches(password) }, s.log)
-	if wait > 0 {
-		seconds := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		reply(w, 429, map[string]any{"error": "too_many_attempts", "retry_after": seconds})
+	if !allowLoginAttempt(w, wait) {
 		return false
 	}
 	if !ok {
@@ -142,7 +140,17 @@ func (s *Server) verifyPasswordLocked(w http.ResponseWriter, r *http.Request, pa
 	return true
 }
 
-func newAdminSession(r *http.Request, tag string) (string, store.AdminSession) {
+func allowLoginAttempt(w http.ResponseWriter, wait time.Duration) bool {
+	if wait > 0 {
+		seconds := int((wait + time.Second - 1) / time.Second)
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		reply(w, 429, map[string]any{"error": "too_many_attempts", "retry_after": seconds})
+		return false
+	}
+	return true
+}
+
+func (s *Server) newAdminSession(r *http.Request, tag string) (string, store.AdminSession) {
 	var secret [32]byte
 	rand.Read(secret[:])
 	value := base64.RawURLEncoding.EncodeToString(secret[:])
@@ -153,7 +161,7 @@ func newAdminSession(r *http.Request, tag string) (string, store.AdminSession) {
 			agent = agent[:len(agent)-1]
 		}
 	}
-	return value, store.AdminSession{Hash: config.Digest(value), OldHash: cookieHash(r), IP: clientIP(r), Agent: agent, Tag: tag, Created: time.Now()}
+	return value, store.AdminSession{Hash: config.Digest(value), OldHash: cookieHash(r), IP: s.clientIP(r), Agent: agent, Tag: tag, Created: time.Now()}
 }
 
 func sessionCreated(w http.ResponseWriter, value string) {
@@ -171,7 +179,7 @@ func (s *Server) loginAdmin(w http.ResponseWriter, r *http.Request) {
 	if !s.verifyPasswordLocked(w, r, password) {
 		return
 	}
-	value, session := newAdminSession(r, s.password.tag)
+	value, session := s.newAdminSession(r, s.password.tag)
 	if err := s.db.StartSession(r.Context(), session); err != nil {
 		s.dbError(w, err)
 		return
@@ -196,15 +204,33 @@ func (s *Server) setupAdmin(w http.ResponseWriter, r *http.Request, snapshot adm
 	if !s.setupAllowed(w, snapshot) {
 		return
 	}
-	password, ok := readPassword(w, r)
-	if !ok {
+	var body struct {
+		Password *string `json:"password"`
+		Token    string  `json:"token"`
+	}
+	if !adminJSON(w, r, &body) {
+		return
+	}
+	if body.Password == nil {
+		fail(w, 400, "invalid_input")
 		return
 	}
 	s.login.mu.Lock()
 	defer s.login.mu.Unlock()
-	if s.setupAllowed(w, s.password) {
-		s.savePasswordLocked(w, r, password, true)
+	if !s.setupAllowed(w, s.password) {
+		return
 	}
+	ok, wait := s.login.verifyLocked(s.clientIP(r), func() bool {
+		return s.setupToken != "" && subtle.ConstantTimeCompare([]byte(body.Token), []byte(s.setupToken)) == 1
+	}, s.log)
+	if !allowLoginAttempt(w, wait) {
+		return
+	}
+	if !ok {
+		fail(w, 403, "bad_setup_token")
+		return
+	}
+	s.savePasswordLocked(w, r, *body.Password, true)
 }
 
 func (s *Server) changeAdminPassword(w http.ResponseWriter, r *http.Request, snapshot adminPassword) {
@@ -252,7 +278,7 @@ func (s *Server) savePasswordLocked(w http.ResponseWriter, r *http.Request, pass
 	if setup && !s.setupAllowed(w, s.password) {
 		return
 	}
-	value, session := newAdminSession(r, next.tag)
+	value, session := s.newAdminSession(r, next.tag)
 	err = s.db.SetAdminPassword(r.Context(), encoded, setup, session)
 	if errors.Is(err, store.ErrPasswordSet) {
 		fail(w, 409, "already_set")
@@ -265,6 +291,7 @@ func (s *Server) savePasswordLocked(w http.ResponseWriter, r *http.Request, pass
 	s.password = next
 	event := "admin_password_changed"
 	if setup {
+		s.setupToken = ""
 		event = "admin_setup"
 	}
 	s.log.Info(event, "ip", session.IP)

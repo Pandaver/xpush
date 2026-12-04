@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"xpush/server/internal/config"
 	"xpush/server/internal/server"
 	"xpush/server/internal/store"
+	"xpush/server/internal/tlsidentity"
 )
 
 func main() {
@@ -28,14 +30,21 @@ func main() {
 	}
 	flag.StringVar(&path, "config", path, "TOML configuration file")
 	flag.Parse()
-	if flag.Arg(0) == "reset-admin-password" {
+	command := flag.Arg(0)
+	if command == "reset-admin-password" || command == "show-pin" {
 		// Accept -config on either side of the subcommand.
 		flag.CommandLine.Parse(flag.Args()[1:])
 		if flag.NArg() != 0 {
 			fmt.Fprintln(os.Stderr, "unexpected positional argument")
 			os.Exit(2)
 		}
-		if err := resetAdminPassword(path, os.Stdout); err != nil {
+		var err error
+		if command == "show-pin" {
+			err = showPin(path, os.Stdout)
+		} else {
+			err = resetAdminPassword(path, os.Stdout)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -83,11 +92,27 @@ func resetAdminPassword(path string, out io.Writer) error {
 }
 
 func run(ctx context.Context, log *slog.Logger, path string) error {
+	dir := filepath.Dir(path)
+	probe, err := os.CreateTemp(dir, ".write-check-*")
+	if err != nil {
+		return fmt.Errorf("data directory must be writable (sudo chown -R 65532:65532 data): %w", err)
+	}
+	if err := errors.Join(probe.Close(), os.Remove(probe.Name())); err != nil {
+		return fmt.Errorf("data directory must be writable (sudo chown -R 65532:65532 data): %w", err)
+	}
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
 	}
-	db, err := store.Open(filepath.Join(filepath.Dir(path), "xpush.db"))
+	if cfg.Missing {
+		log.Info("config_missing_using_defaults", "path", path)
+	}
+	cert, err := loadCertificate(dir, log)
+	if err != nil {
+		return err
+	}
+	cfg.Pin, cfg.CertSHA256 = tlsidentity.Pin(cert.Leaf), tlsidentity.Fingerprint(cert.Leaf)
+	db, err := store.Open(filepath.Join(dir, "xpush.db"))
 	if err != nil {
 		return err
 	}
@@ -104,7 +129,7 @@ func run(ctx context.Context, log *slog.Logger, path string) error {
 	defer ln.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	httpServer := &http.Server{Handler: app, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+	httpServer := &http.Server{TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}, Handler: app, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10,
 		ErrorLog:    slog.NewLogLogger(log.Handler(), slog.LevelError),
 		BaseContext: func(net.Listener) context.Context { return ctx }}
@@ -128,8 +153,8 @@ func run(ctx context.Context, log *slog.Logger, path string) error {
 			}
 		}
 	}()
-	log.Info("listening", "address", ln.Addr().String())
-	err = httpServer.Serve(ln)
+	log.Info("listening", "address", ln.Addr().String(), "mode", cfg.Mode, "pin", cfg.Pin, "cert_sha256", cfg.CertSHA256)
+	err = httpServer.ServeTLS(ln, "", "")
 	cancel()
 	<-done
 	app.WaitConnections()

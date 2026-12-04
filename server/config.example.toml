@@ -1,4 +1,7 @@
-listen = ":8080"
+listen = ":8443"
+# direct：手机通过公钥指纹直连；proxy：手机通过持有公共 CA 证书的反代连接。
+# 两种模式均使用 HTTPS。非空的 XPUSH_MODE 会覆盖此项。
+mode = "direct"
 rate_limit_per_min = 120
 queue_limit = 1000
 
@@ -7,11 +10,11 @@ queue_limit = 1000
 # 配置优先于数据库；启用此项后只能在配置文件中修改密码。
 # admin_password_hash = 'pbkdf2-sha256$600000$<salt>$<key>'
 
-# 以下两段仅用于首次导入。可删除两段，改由管理后台创建凭据。
-[[api_tokens]]
-name = "default"
-token = "<独立生成的 API token>"
+# 推荐在管理后台创建凭据。如需从配置导入，取消对应示例的注释。
+# [[api_tokens]]
+# name = "default"
+# token = "<独立生成的 API token>"
 
-[[devices]]
-id = "mi14"
-token = "<独立生成的设备 token>"
+# [[devices]]
+# id = "mi14"
+# token = "<独立生成的设备 token>"

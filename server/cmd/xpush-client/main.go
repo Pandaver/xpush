@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,34 +20,72 @@ import (
 	"github.com/coder/websocket"
 
 	"xpush/server/internal/protocol"
+	"xpush/server/internal/tlsidentity"
 )
 
 func main() {
-	url := flag.String("url", "ws://127.0.0.1:18900/ws", "WebSocket endpoint")
+	url := flag.String("url", "wss://127.0.0.1:8443/ws", "WebSocket endpoint")
 	token := flag.String("token", os.Getenv("XPUSH_DEVICE_TOKEN"), "device token")
 	ping := flag.Duration("ping", 60*time.Second, "heartbeat interval (0 disables)")
 	epoch := flag.String("epoch", "", "previous epoch")
 	ack := flag.Int64("ack", 0, "previous cumulative acknowledgment")
 	icon := flag.String("icon", "", "request this icon SHA after hello")
+	var pin string
+	flag.Func("pin", "verify the leaf public key (sha256//...)", func(value string) error {
+		if !tlsidentity.ValidPin(value) {
+			return errors.New("invalid pin: expected sha256// and a Base64 SHA-256 digest")
+		}
+		pin = value
+		return nil
+	})
+	insecure := flag.Bool("insecure", false, "skip certificate verification (debug only)")
 	flag.Parse()
+	client, err := websocketClient(pin, *insecure)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	if *token == "" || *ping < 0 || *ack < 0 {
 		fmt.Fprintln(os.Stderr, "invalid token, ping interval or ack")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *url, *token, *ping, *epoch, *ack, *icon); err != nil && ctx.Err() == nil {
+	if err := run(ctx, client, *url, *token, *ping, *epoch, *ack, *icon); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, url, token string, ping time.Duration, epoch string, ack int64, icon string) error {
+func websocketClient(pin string, insecure bool) (*http.Client, error) {
+	if pin != "" && insecure {
+		return nil, errors.New("-pin and -insecure are mutually exclusive")
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure || pin != ""}
+	if pin != "" {
+		cfg.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 || subtle.ConstantTimeCompare([]byte(pin), []byte(tlsidentity.Pin(state.PeerCertificates[0]))) != 1 {
+				return errors.New("server certificate pin mismatch")
+			}
+			return nil
+		}
+	}
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: cfg, ForceAttemptHTTP2: false,
+		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}}
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}, nil
+}
+
+func run(ctx context.Context, client *http.Client, url, token string, ping time.Duration, epoch string, ack int64, icon string) error {
+	if !strings.HasPrefix(url, "wss://") {
+		return errors.New("WebSocket endpoint must use wss://")
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	dial, stop := context.WithTimeout(ctx, 10*time.Second)
 	conn, _, err := websocket.Dial(dial, url, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}}, CompressionMode: websocket.CompressionDisabled})
+		HTTPClient: client, HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}}, CompressionMode: websocket.CompressionDisabled})
 	stop()
 	if err != nil {
 		return err

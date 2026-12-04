@@ -1,0 +1,15 @@
+services:
+  xpush:
+    image: ghcr.io/pandaver/xpush:latest
+    environment:
+      XPUSH_MODE: ${XPUSH_MODE:-}
+    ports:
+      - "${XPUSH_LISTEN:-8443}:8443"
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

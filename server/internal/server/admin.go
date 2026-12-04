@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"xpush/server/internal/config"
 	"xpush/server/internal/store"
 )
 
@@ -98,7 +99,7 @@ func matchAdmin(path string) adminRoute {
 		switch route.endpoint {
 		case "login", "logout", "send", "cancel", "setup", "password":
 			route.methods = "POST"
-		case "session", "overview", "icons", "module":
+		case "session", "overview", "icons", "module", "server":
 			route.methods = "GET"
 		case "devices", "tokens":
 			route.methods = "GET, POST"
@@ -148,7 +149,7 @@ func validOrigin(r *http.Request) bool {
 		return false
 	}
 	u, err := url.Parse(origins[0])
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+	return err == nil && u.Scheme == "https" && u.Host != "" && strings.EqualFold(u.Host, r.Host)
 }
 
 func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
@@ -204,6 +205,8 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "send", "cancel":
 		s.enqueue(w, r, rt.endpoint == "cancel", store.TokenAuth{})
+	case "server":
+		reply(w, 200, map[string]any{"version": Version, "mode": s.cfg.Mode, "pin": s.directValue(s.cfg.Pin), "cert_sha256": s.directValue(s.cfg.CertSHA256)})
 	case "overview":
 		s.overview(w, r)
 	case "module":
@@ -219,6 +222,13 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	case "icons", "icon":
 		s.adminIcons(w, r, rt)
 	}
+}
+
+func (s *Server) directValue(value string) *string {
+	if s.cfg.Mode == config.ModeDirect {
+		return &value
+	}
+	return nil
 }
 
 func (s *Server) requireSession(w http.ResponseWriter, r *http.Request, tag string) bool {

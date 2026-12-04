@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -18,7 +19,17 @@ type Device struct {
 	Token string `toml:"token"`
 }
 
+const (
+	ModeDirect = "direct"
+	ModeProxy  = "proxy"
+)
+
 type Config struct {
+	Mode              string       `toml:"mode"`
+	Missing           bool         `toml:"-"`
+	BuiltinModulePath string       `toml:"-"`
+	Pin               string       `toml:"-"`
+	CertSHA256        string       `toml:"-"`
 	ModulePath        string       `toml:"-"`
 	AdminPasswordHash string       `toml:"admin_password_hash"`
 	Listen            string       `toml:"listen"`
@@ -29,11 +40,22 @@ type Config struct {
 }
 
 func Load(path string) (Config, error) {
-	c := Config{Listen: ":8080", RateLimit: 120, QueueLimit: 1000}
-	meta, err := toml.DecodeFile(path, &c)
+	c := Config{Mode: ModeDirect, BuiltinModulePath: "/usr/local/share/xpush/module.zip", Listen: ":8443", RateLimit: 120, QueueLimit: 1000}
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return Config{}, errors.New("cannot read configuration")
+	}
+	c.Missing = os.IsNotExist(err)
+	meta, err := toml.Decode(string(data), &c)
 	if err != nil {
 		// TOML parser errors may contain the offending line, including secrets.
 		return Config{}, errors.New("cannot read or parse configuration")
+	}
+	if mode := os.Getenv("XPUSH_MODE"); mode != "" {
+		c.Mode = mode
+	}
+	if c.Mode != ModeDirect && c.Mode != ModeProxy {
+		return Config{}, errors.New("invalid mode: expected direct or proxy")
 	}
 	if len(meta.Undecoded()) != 0 || c.Listen == "" || c.RateLimit < 1 || c.QueueLimit < 1 {
 		return Config{}, errors.New("invalid configuration fields or limits")

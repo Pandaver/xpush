@@ -1,8 +1,10 @@
 services:
   xpush:
     build: .
+    environment:
+      XPUSH_MODE: ${XPUSH_MODE:-}
     ports:
-      - "127.0.0.1:18900:8080"
+      - "${XPUSH_LISTEN:-8443}:8443"
     volumes:
       - ./data:/data
     restart: unless-stopped

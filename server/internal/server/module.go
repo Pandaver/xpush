@@ -15,6 +15,7 @@ import (
 const maxModuleBytes = 32 << 20
 
 type moduleInfo struct {
+	Source      string `json:"source"`
 	Version     string `json:"version"`
 	VersionCode int64  `json:"version_code"`
 	Bytes       int64  `json:"bytes"`
@@ -27,6 +28,7 @@ type moduleTemplate struct {
 }
 
 type moduleCache struct {
+	path       string
 	mu         sync.Mutex
 	file       os.FileInfo
 	module     *moduleTemplate
@@ -39,7 +41,12 @@ func (s *Server) moduleTemplate() *moduleTemplate {
 	c := &s.template
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	file, err := os.Stat(s.cfg.ModulePath)
+	path, source := s.cfg.ModulePath, "data"
+	file, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		path, source = s.cfg.BuiltinModulePath, "builtin"
+		file, err = os.Stat(path)
+	}
 	if err != nil {
 		c.file, c.module = nil, nil
 		failed := !os.IsNotExist(err)
@@ -50,18 +57,21 @@ func (s *Server) moduleTemplate() *moduleTemplate {
 		return nil
 	}
 	c.statFailed = false
-	if c.file != nil && c.file.ModTime().Equal(file.ModTime()) && c.file.Size() == file.Size() &&
+	if path == c.path && c.file != nil && c.file.ModTime().Equal(file.ModTime()) && c.file.Size() == file.Size() &&
 		c.file.Mode() == file.Mode() && os.SameFile(c.file, file) {
 		return c.module
 	}
-	c.file, c.module = file, nil
+	c.path, c.file, c.module = path, file, nil
 	if file.Mode().IsRegular() && file.Size() <= maxModuleBytes {
-		f, err := os.Open(s.cfg.ModulePath)
+		f, err := os.Open(path)
 		if err == nil {
 			defer f.Close()
 			if opened, err := f.Stat(); err == nil && opened.Mode().IsRegular() && opened.Size() <= maxModuleBytes {
 				c.file = opened
 				c.module = readModule(f, opened)
+				if c.module != nil {
+					c.module.info.Source = source
+				}
 			}
 		} else if os.IsNotExist(err) {
 			return nil
@@ -134,7 +144,7 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 	}
 }
 
-func (m *moduleTemplate) build(server, token string, now time.Time) ([]byte, error) {
+func (m *moduleTemplate) build(server, token string, pin *string, now time.Time) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.Grow(int(m.info.Bytes))
 	w := zip.NewWriter(&buf)
@@ -153,6 +163,11 @@ func (m *moduleTemplate) build(server, token string, now time.Time) ([]byte, err
 	}
 	if _, err := fmt.Fprintf(preset, "server = %q\ntoken = %q\n", server, token); err != nil {
 		return nil, err
+	}
+	if pin != nil {
+		if _, err := fmt.Fprintf(preset, "server_pin = %q\n", *pin); err != nil {
+			return nil, err
+		}
 	}
 	if err := w.Close(); err != nil {
 		return nil, err

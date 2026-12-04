@@ -15,7 +15,9 @@ RUN GOOS=${TARGETOS:-$(go env GOOS)} GOARCH=${TARGETARCH:-$(go env GOARCH)} \
 FROM alpine:3.23
 RUN mkdir /data && chown 65532:65532 /data && chmod 700 /data
 COPY --from=build /out/ /usr/local/bin/
+COPY bundle/ /usr/local/share/xpush/
+RUN chmod -R a+rX /usr/local/share/xpush
 USER 65532:65532
 WORKDIR /data
-EXPOSE 8080
+EXPOSE 8443
 ENTRYPOINT ["/usr/local/bin/xpush-server"]

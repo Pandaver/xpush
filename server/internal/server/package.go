@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -67,11 +66,7 @@ func (s *Server) offerPackage(r *http.Request, device, token string) *packageOff
 	if module == nil {
 		return nil
 	}
-	scheme := "wss"
-	if origin, _ := url.Parse(r.Header.Get("Origin")); origin != nil && origin.Scheme == "http" {
-		scheme = "ws"
-	}
-	offer := s.links.issue(device, scheme+"://"+r.Host+"/ws", token, module.info.Version, time.Now())
+	offer := s.links.issue(device, "wss://"+r.Host+"/ws", token, module.info.Version, time.Now())
 	s.log.Info("package_link_created", "device", device, "expires_at", offer.ExpiresAt)
 	return offer
 }
@@ -169,7 +164,7 @@ func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request) {
 		packageError(w, r, 503, "服务器上没有可用的模块模板。")
 		return
 	}
-	data, err := module.build(link.server, link.token, time.Now())
+	data, err := module.build(link.server, link.token, s.directValue(s.cfg.Pin), time.Now())
 	if err != nil {
 		s.log.Warn("module_template_invalid")
 		packageError(w, r, 503, "服务器上没有可用的模块模板。")
@@ -186,7 +181,7 @@ func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		if n, err := w.Write(data); err == nil && n == len(data) {
 			s.links.downloaded(hash, link, time.Now())
-			s.log.Info("package_downloaded", "device", link.device, "ip", clientIP(r))
+			s.log.Info("package_downloaded", "device", link.device, "ip", s.clientIP(r))
 		}
 	}
 }

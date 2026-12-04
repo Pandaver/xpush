@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -27,7 +28,7 @@ import (
 	"xpush/server/internal/store"
 )
 
-const Version = "0.3.2"
+const Version = "0.4.0"
 const SetupWindow = 30 * time.Minute
 
 type adminPassword struct {
@@ -48,6 +49,7 @@ type Server struct {
 	log        *slog.Logger
 	cfg        config.Config
 	started    time.Time
+	setupToken string        // Protected by login.mu.
 	password   adminPassword // Protected by login.mu.
 	authMu     sync.RWMutex
 	auth       store.Credentials
@@ -80,6 +82,9 @@ func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	c.API, c.Devices = nil, nil
+	if c.Mode == "" {
+		c.Mode = config.ModeDirect
+	}
 	s.cfg = c
 	if err := s.reload(); err != nil {
 		return nil, err
@@ -88,6 +93,9 @@ func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 		log.Warn("missing_credentials", "api_tokens", len(s.auth.API), "devices", len(s.auth.Devices))
 	}
 	if s.password.source == "" {
+		raw := rand.Text()
+		s.setupToken = strings.Join([]string{raw[:5], raw[5:10], raw[10:15], raw[15:20]}, "-")
+		log.Info("setup_token", "token", s.setupToken, "hint", "请在管理后台首次设置时输入此口令。")
 		log.Warn("admin_setup_open", "deadline", s.started.Add(SetupWindow).UTC().Format(time.RFC3339Nano))
 	}
 	return s, nil

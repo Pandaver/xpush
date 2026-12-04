@@ -26,6 +26,11 @@
     </form>
     <form id="setup-form" class="login-form" hidden>
       <label class="field">
+        <span class="field-label">初始化口令</span>
+        <input id="setup-token" class="mono" type="password" autocomplete="one-time-code" required aria-describedby="setup-token-hint">
+        <span id="setup-token-hint" class="field-hint">在服务器上运行 <code>docker compose logs xpush | grep setup_token</code> 查看。</span>
+      </label>
+      <label class="field">
         <span class="field-label">管理员密码</span>
         <input id="setup-pw" type="password" autocomplete="new-password" minlength="10" required>
       </label>
@@ -40,9 +45,10 @@
     </form>
     <div id="setup-expired" class="login-disabled" hidden>
       <p>为了防止别人抢先设置，管理员密码只能在服务启动后 30 分钟内通过网页设置，现在已经超时。</p>
-      <p>在服务器上重启服务，然后在 30 分钟内刷新本页：</p>
-      <pre class="code-pre">cd /opt/xpush/server &amp;&amp; docker compose restart xpush</pre>
+      <p>在 Compose 目录执行以下命令，然后在 30 分钟内刷新本页。</p>
+      <pre class="code-pre">docker compose restart xpush</pre>
     </div>
+    <a class="icon-btn github login-github" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"></a>
   </div>
 </main>
 
@@ -53,7 +59,8 @@
       <span><b>XPush</b><small id="ver">管理后台</small></span>
     </a>
     <nav id="nav" class="nav" aria-label="主导航"></nav>
-    <button id="chpw" class="side-logout side-chpw" type="button">修改密码</button>
+    <a class="side-logout github side-github" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">GitHub</a>
+    <button id="chpw" class="side-logout" type="button">修改密码</button>
     <button id="logout" class="side-logout" type="button">退出登录</button>
   </aside>
   <main class="main">
@@ -61,6 +68,7 @@
       <img class="top-logo" src="logo.svg" alt="" width="30" height="30">
       <h1 id="page-title">概览</h1>
       <div id="top-actions" class="top-actions"></div>
+      <a class="icon-btn github top-logout" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"></a>
       <button id="chpw-m" class="icon-btn top-logout" type="button" aria-label="修改密码" title="修改密码"></button>
       <button id="logout-m" class="icon-btn top-logout" type="button" aria-label="退出登录" title="退出登录"></button>
     </header>

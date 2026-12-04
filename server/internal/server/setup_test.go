@@ -21,7 +21,7 @@ func checkSession(t *testing.T, a *adminClient, source string) {
 	t.Helper()
 	w := a.call(t, "GET", "/admin/api/session", "", 200)
 	got := decode[map[string]string](t, w.Body.Bytes())
-	if got["version"] != "0.3.2" || got["password_source"] != source {
+	if got["version"] != "0.4.0" || got["password_source"] != source {
 		t.Fatal(got)
 	}
 }
@@ -76,8 +76,9 @@ func TestSetupValidationAndRace(t *testing.T) {
 	for _, body := range []string{"{}", `{"password":null}`, `{"password":1}`, `{"password":"","extra":1}`} {
 		errorCode(t, a.call(t, "POST", setupPath, body, 400).Body.Bytes(), "invalid_input")
 	}
+	setupToken := a.app.setupToken
 	for _, password := range []string{"", strings.Repeat("界", 9), strings.Repeat("界", 342)} {
-		errorCode(t, a.call(t, "POST", setupPath, fmt.Sprintf(`{"password":%q}`, password), 400).Body.Bytes(), "invalid_password")
+		errorCode(t, a.call(t, "POST", setupPath, fmt.Sprintf(`{"password":%q,"token":%q}`, password, setupToken), 400).Body.Bytes(), "invalid_password")
 	}
 	if len(a.app.login.global) != 0 {
 		t.Fatal("setup counted as login failure")
@@ -88,7 +89,7 @@ func TestSetupValidationAndRace(t *testing.T) {
 	start := make(chan struct{})
 	for i, password := range passwords {
 		wg.Go(func() {
-			r := httptest.NewRequest("POST", setupPath, strings.NewReader(fmt.Sprintf(`{"password":%q}`, password)))
+			r := httptest.NewRequest("POST", setupPath, strings.NewReader(fmt.Sprintf(`{"password":%q,"token":%q}`, password, setupToken)))
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("X-XPush-Admin", "1")
 			responses[i] = httptest.NewRecorder()
@@ -121,7 +122,8 @@ func TestSetupValidationAndRace(t *testing.T) {
 
 func TestDatabasePasswordChange(t *testing.T) {
 	a := adminClient{fixture: setup(t, 120), password: token()}
-	initial := a.call(t, "POST", setupPath, fmt.Sprintf(`{"password":%q}`, a.password), 204).Result().Cookies()[0]
+	a.app.cfg.Mode = "proxy"
+	initial := a.call(t, "POST", setupPath, fmt.Sprintf(`{"password":%q,"token":%q}`, a.password, a.app.setupToken), 204).Result().Cookies()[0]
 	a.call(t, "POST", passwordPath, "{}", 401)
 	a.signIn(t)
 	second := a.cookie
@@ -196,5 +198,48 @@ func TestConfiguredPasswordOverridesDatabase(t *testing.T) {
 	cfg.AdminPasswordHash = ""
 	if _, err := New(a.app.db, cfg, a.app.log); err == nil {
 		t.Fatal("accepted invalid database hash")
+	}
+}
+
+func TestSetupTokenRotationAndLimits(t *testing.T) {
+	for _, mode := range []string{"direct", "proxy"} {
+		t.Run(mode, func(t *testing.T) {
+			a := adminClient{fixture: setup(t, 120)}
+			cfg := a.app.cfg
+			cfg.Mode = mode
+			restarted, err := New(a.app.db, cfg, a.app.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := a.app.setupToken
+			a.app = restarted
+			fresh := restarted.setupToken
+			if len(fresh) < 20 || fresh == old || !strings.Contains(a.logs.String(), `"msg":"setup_token","token":"`+fresh+`"`) {
+				t.Fatal("missing or reused setup token")
+			}
+			resp := a.call(t, "GET", "/admin/api/session", "", 503)
+			if strings.Contains(resp.Body.String(), fresh) {
+				t.Fatal("setup token disclosed over HTTP")
+			}
+			password := token()
+			for i := 0; i < 5; i++ {
+				body := fmt.Sprintf(`{"password":%q}`, password)
+				if i > 0 {
+					body = fmt.Sprintf(`{"password":%q,"token":%q}`, password, old)
+				}
+				errorCode(t, a.call(t, "POST", setupPath, body, 403).Body.Bytes(), "bad_setup_token")
+			}
+			body := fmt.Sprintf(`{"password":%q,"token":%q}`, password, fresh)
+			w := a.call(t, "POST", setupPath, body, 429)
+			if w.Header().Get("Retry-After") == "" {
+				t.Fatal("missing retry interval")
+			}
+			a.call(t, "POST", "/admin/api/login", body, 503)
+			otherPeer := func(r *http.Request) { r.RemoteAddr = "198.51.100.4:33122" }
+			a.call(t, "POST", setupPath, body, 204, otherPeer)
+			if a.app.setupToken != "" {
+				t.Fatal("spent setup token retained")
+			}
+		})
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
-	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -30,8 +29,10 @@ func TestResetAdminPassword(t *testing.T) {
 		if configured {
 			toml = "admin_password_hash = '" + hash + "'"
 		}
-		if err := os.WriteFile(path, []byte(toml), 0600); err != nil {
-			t.Fatal(err)
+		if configured {
+			if err := os.WriteFile(path, []byte(toml), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		db, err := store.Open(dbPath)
 		if err != nil {
@@ -67,7 +68,7 @@ func TestResetAdminPassword(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		app, err := server.New(db, cfg, slog.Default())
+		app, err := server.New(db, cfg, certLogger())
 		if err != nil {
 			t.Fatal(err)
 		}

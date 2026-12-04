@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"xpush/server/internal/protocol"
+	"xpush/server/internal/tlsidentity"
 )
 
 func TestSimulator(t *testing.T) {
@@ -82,9 +83,13 @@ func TestSimulator(t *testing.T) {
 		// A corrupt reply must stop the simulator with a digest error.
 		return protocol.Write(ctx, c, protocol.Response{Type: "icon", SHA: sha, PNG: []byte("corrupt")})
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { finished <- peer(w, r) }))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { finished <- peer(w, r) }))
 	defer srv.Close()
-	err := run(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), token, 15*time.Millisecond, "old", 88, "")
+	client, err := websocketClient(tlsidentity.Pin(srv.Certificate()), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = run(ctx, client, "ws"+strings.TrimPrefix(srv.URL, "http"), token, 15*time.Millisecond, "old", 88, "")
 	if err == nil || err.Error() != "icon digest mismatch" {
 		t.Fatal(err)
 	}
@@ -95,5 +100,35 @@ func TestSimulator(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+func TestClientVerificationModes(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer srv.Close()
+	pin := tlsidentity.Pin(srv.Certificate())
+	if _, err := websocketClient(pin, true); err == nil {
+		t.Fatal("accepted both -pin and -insecure")
+	}
+	for _, tc := range []struct {
+		name, pin         string
+		insecure, success bool
+	}{
+		{"system CA", "", false, false}, {"wrong pin", "sha256//" + strings.Repeat("A", 43) + "=", false, false}, {"matching pin", pin, false, true}, {"debug", "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := websocketClient(tc.pin, tc.insecure)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.CloseIdleConnections()
+			resp, err := client.Get(srv.URL)
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if (err == nil) != tc.success {
+				t.Fatal("unexpected verification result", err)
+			}
+		})
 	}
 }

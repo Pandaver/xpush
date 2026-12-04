@@ -108,7 +108,7 @@ func TestAdminRoutesAndSecurity(t *testing.T) {
 	a.call(t, "GET", "/admin/api", "", 404)
 	b := newAdmin(t)
 	noHeader := func(r *http.Request) { r.Header.Del("X-XPush-Admin") }
-	for _, origin := range [][]string{{"null"}, {"https://elsewhere"}, {"https://push.example", "https://push.example"}, {"ws://push.example"}, {":bad"}, {""}} {
+	for _, origin := range [][]string{{"null"}, {"https://elsewhere"}, {"https://push.example", "https://push.example"}, {"ws://push.example"}, {"http://push.example"}, {":bad"}, {""}} {
 		errorCode(t, b.call(t, "POST", "/admin/api/login", "{}", 403, func(r *http.Request) { r.Header["Origin"] = origin }).Body.Bytes(), "bad_origin")
 	}
 	b.call(t, "POST", "/admin/api/login", "{}", 400, func(r *http.Request) { r.Header.Set("Origin", "https://PUSH.EXAMPLE") })
@@ -161,6 +161,7 @@ func TestLoginSessionAndRotation(t *testing.T) {
 
 func TestLoginLockouts(t *testing.T) {
 	a := newAdmin(t)
+	a.app.cfg.Mode = "proxy"
 	asIP := func(ip string) func(*http.Request) { return func(r *http.Request) { r.Header.Set("X-Real-IP", ip) } }
 	const path = "/admin/api/login"
 	const wrong = `{"password":""}`
@@ -196,7 +197,7 @@ func TestLoginLockouts(t *testing.T) {
 	req.RemoteAddr = "[::ffff:192.0.2.99]:443"
 	for _, h := range [][]string{{"bad"}, {"1.1.1.1", "2.2.2.2"}} {
 		req.Header["X-Real-Ip"] = h
-		if clientIP(req) != "192.0.2.99" {
+		if a.app.clientIP(req) != "192.0.2.99" {
 			t.Fatal("did not use normalized peer")
 		}
 	}
@@ -434,5 +435,17 @@ func TestLimitsCleanupAndExpiry(t *testing.T) {
 	a.app.Cleanup(t.Context())
 	if len(a.app.hits) != 1 || a.app.hits[2] == nil {
 		t.Fatal("rate limits cleanup")
+	}
+}
+
+func TestClientIPByMode(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "[::ffff:192.0.2.4]:443"
+	req.Header.Set("X-Real-IP", "198.51.100.1")
+	for mode, want := range map[string]string{"": "192.0.2.4", "direct": "192.0.2.4", "other": "192.0.2.4", "proxy": "198.51.100.1"} {
+		s := Server{cfg: config.Config{Mode: mode}}
+		if got := s.clientIP(req); got != want {
+			t.Fatalf("mode %q: %s", mode, got)
+		}
 	}
 }
