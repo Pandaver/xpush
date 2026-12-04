@@ -313,7 +313,7 @@ async function loadDevices() {
   if (mod !== undefined) S.module = mod;
 }
 async function loadIcons() { S.icons = (await api('GET', 'icons')).icons || []; }
-async function loadSend() { await Promise.all([loadDevices(), loadIcons(), S.overview ? null : loadOverview().catch(() => {})]); }
+async function loadSend() { await Promise.all([loadDevices(), loadIcons()]); }
 
 function currentPage() {
   const m = location.hash.match(/^#\/([a-z]+)/);
@@ -518,12 +518,12 @@ function renderOverview() {
       tile('设备在线', [String(online), `/ ${o.devices.length}`],
         !o.devices.length ? '还没有设备' : online === o.devices.length ? '全部在线' : `${o.devices.length - online} 台离线`,
         !o.devices.length ? '' : online === o.devices.length ? 'ok' : 'warn')),
-    h('div', { class: 'split' },
-      h('section', { class: 'card' }, cardHead('最近 24 小时', `共 ${fmtNum(sum(o.series.map(d => d.sent)))} 条`), chart24(o.series)),
-      devicesMini(o.devices)),
-    h('div', { class: 'split' },
-      recentCard(o.recent),
-      h('div', { class: 'col' }, failuresCard(st.failures), serverCard(o.server))),
+    // Two independent columns so a short card never leaves a gap beside a tall one.
+    h('div', { class: 'ov' },
+      h('div', { class: 'col' },
+        h('section', { class: 'card' }, cardHead('最近 24 小时', `共 ${fmtNum(sum(o.series.map(d => d.sent)))} 条`), chart24(o.series)),
+        recentCard(o.recent)),
+      h('div', { class: 'col' }, devicesMini(o.devices), failuresCard(st.failures), serverCard(o.server))),
   ];
 }
 function devicesMini(devs) {
@@ -561,7 +561,7 @@ function recentCard(items) {
   card.append(h('div', { class: 'feed' }, items.map(r => h('div', { class: 'feed-item' },
     h('div', { class: 'feed-time', title: fmtFull(r.ts) }, fmtClock(r.ts), h('small', {}, dayLabel(r.ts))),
     h('div', { class: 'feed-main' },
-      h('b', {}, r.pkg ? appName(r.pkg) : '（未记录应用）'),
+      r.pkg ? h('b', {}, appName(r.pkg)) : h('b', { class: 'none' }, '未记录应用'),
       h('small', {}, [r.pkg, r.token ? `来自 ${r.token}` : null, `${r.device} #${r.seq}`].filter(Boolean).join(' · '))),
     stateBadge(r)))));
   return card;
@@ -826,14 +826,12 @@ function qrSVG(text, px = 176) {
 
 /* ---------------- tokens ---------------- */
 const PKG_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
+const DEFAULT_PKG = 'com.tencent.mm';
 function renderTokens() {
   const list = S.tokens;
   const active = list.filter(t => !t.revoked_at), revoked = list.filter(t => t.revoked_at);
   const out = [h('p', { class: 'page-intro' }, '调用接口时把令牌放在请求头 ', h('code', {}, 'Authorization: Bearer <令牌>'),
     ' 里。完整令牌只在创建时显示一次，服务器只保存它的哈希。')];
-  if (active.some(t => t.source === 'config')) {
-    out.push(banner('', '标着“配置文件”的令牌是从 ', h('code', {}, 'config.toml'), ' 导入的。确认这里一切正常后，可以把它们从配置文件里删掉，避免明文保存。'));
-  }
   out.push(h('section', { class: 'card' }, active.length ? h('div', { class: 'rows' }, active.map(tokenRow))
     : empty('tokens', '还没有可用的令牌', '新建一个令牌，给脚本或服务调用推送接口。', btn('新建令牌', { icon: 'plus', kind: 'primary', onClick: createToken }))));
   if (revoked.length) {
@@ -859,7 +857,6 @@ function tokenRow(t) {
     h('div', {},
       h('div', { class: 'row-title' }, h('span', {}, t.name), status),
       h('div', { class: 'row-meta' }, h('span', { class: 'mono' }, `${t.prefix}…`),
-        t.source === 'config' ? badge('outline', null, '配置文件') : null,
         h('span', {}, t.revoked_at ? `作废于 ${fmtDate(t.revoked_at)}` : `创建于 ${fmtDate(t.created_at)}`))),
     h('div', {}, h('div', { class: 'cell-label' }, '可发送的应用'), scope),
     h('div', {}, h('div', { class: 'cell-label' }, '有效期'), h('div', { class: 'cell-value ' + expiryTone }, expiry[0], expiry[1] ? h('small', {}, expiry[1]) : null)),
@@ -873,7 +870,7 @@ function tokenRow(t) {
 }
 function tokenForm(t = {}) {
   const name = h('input', { type: 'text', maxlength: 40, required: true, value: t.name || '', placeholder: '例如：监控脚本、家里的 NAS', autocomplete: 'off' });
-  const pkgs = h('textarea', { class: 'mono', rows: 3, spellcheck: 'false', placeholder: 'org.telegram.messenger\ncom.example.app', value: (t.packages || []).join('\n') });
+  const pkgs = h('textarea', { class: 'mono', rows: 3, spellcheck: 'false', placeholder: 'com.tencent.mm\norg.telegram.messenger', value: (t.packages || []).join('\n') });
   const exp = h('select', {}, opt('', '永不过期'), opt('7', '7 天'), opt('30', '30 天'), opt('90', '90 天'), opt('365', '1 年'), opt('date', '指定日期…'));
   const date = h('input', { type: 'date', min: fmtDate(Date.now() + 86400000) });
   if (t.expires_at != null) { exp.value = 'date'; date.value = fmtDate(t.expires_at); }
@@ -900,7 +897,7 @@ function tokenForm(t = {}) {
   return { el, value, focus: () => setTimeout(() => name.focus(), 0) };
 }
 function curlExample(token, pkg) {
-  const body = JSON.stringify({ to: pkg || 'org.telegram.messenger', title: '你好', body: '来自 XPush 的推送' });
+  const body = JSON.stringify({ to: pkg || DEFAULT_PKG, title: '你好', body: '来自 XPush 的推送' });
   return `curl ${location.origin}/api/send \\\n  -H 'Authorization: Bearer ${token}' \\\n  -H 'Content-Type: application/json' \\\n  -d '${body}'`;
 }
 function createToken() {
@@ -950,9 +947,6 @@ const wsURL = () => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${locati
 function renderDevices() {
   const active = S.devices.filter(d => !d.revoked_at), revoked = S.devices.filter(d => d.revoked_at);
   const out = [h('p', { class: 'page-intro' }, '每台手机用自己的设备令牌连接服务器。添加设备后，把生成的配置填到手机上的 XPush 里。')];
-  if (active.some(d => d.source === 'config')) {
-    out.push(banner('', '标着“配置文件”的设备是从 ', h('code', {}, 'config.toml'), ' 导入的。确认这里一切正常后，可以把 ', h('code', {}, '[[devices]]'), ' 从配置文件里删掉。'));
-  }
   if (S.module) out.push(h('p', { class: 'page-intro muted' }, `安装包模板 ${S.module.version} · ${fmtBytes(S.module.bytes)} · 更新于 ${fmtDate(S.module.updated_at)}`));
   else if (S.module === null) out.push(banner('warn', '服务器上还没有模块模板（', h('code', {}, 'data/module.zip'), '），添加设备后只能手动填写配置。'));
   out.push(active.length ? h('div', { class: 'dev-grid' }, active.map(deviceCard))
@@ -978,7 +972,7 @@ function deviceCard(d) {
       h('dt', {}, '24 小时心跳'), h('dd', {}, `${fmtNum(d.heartbeats_24h)} 次`),
       h('dt', {}, '平均心跳间隔'), h('dd', {}, fmtInterval(d.avg_interval_ms)),
       h('dt', {}, '待送达'), h('dd', {}, `${fmtNum(d.pending)} 条`),
-      h('dt', {}, '令牌'), h('dd', {}, h('span', { class: 'mono' }, `${d.prefix}…`), d.source === 'config' ? [' ', badge('outline', null, '配置文件')] : null),
+      h('dt', {}, '令牌'), h('dd', { class: 'mono' }, `${d.prefix}…`),
       h('dt', {}, '添加于'), h('dd', {}, fmtDate(d.created_at))),
     h('div', { class: 'dev-actions' },
       btn('改名', { kind: 'sm', icon: 'edit', onClick: () => renameDevice(d) }),
@@ -1070,15 +1064,17 @@ function revokeDevice(d) {
 
 /* ---------------- send ---------------- */
 const PKG_KEY = 'xpush.admin.pkgs';
-function recentPkgs() {
+// Packages sent from this page, most recent first.
+function savedPkgs() {
   let saved = [];
   try { saved = JSON.parse(localStorage.getItem(PKG_KEY) || '[]'); } catch { /* ignore */ }
-  const seen = (S.overview ? S.overview.recent : []).map(r => r.pkg).filter(Boolean);
-  return [...new Set([...saved, ...seen])].filter(p => PKG_RE.test(p)).slice(0, 8);
+  return (Array.isArray(saved) ? saved : []).filter(p => typeof p === 'string' && PKG_RE.test(p)).slice(0, 8);
 }
 function rememberPkg(p) {
-  try { localStorage.setItem(PKG_KEY, JSON.stringify([p, ...recentPkgs().filter(x => x !== p)].slice(0, 8))); } catch { /* ignore */ }
+  try { localStorage.setItem(PKG_KEY, JSON.stringify([p, ...savedPkgs().filter(x => x !== p)].slice(0, 8))); } catch { /* ignore */ }
 }
+// Quick picks: common apps first (stable order), then packages used here before.
+const quickPkgs = () => [...new Set([DEFAULT_PKG, 'com.tencent.mobileqq', 'org.telegram.messenger', ...savedPkgs()])].slice(0, 6);
 function sendPayload(f, cancel) {
   const b = { to: f.to.trim() };
   if (cancel) b.collapse_id = f.collapse_id;
@@ -1092,12 +1088,12 @@ function sendPayload(f, cancel) {
   return b;
 }
 function curlFor(f) {
-  const json = JSON.stringify(sendPayload({ ...f, to: f.to || 'org.telegram.messenger', title: f.title || '标题' }, false)).replace(/'/g, `'\\''`);
+  const json = JSON.stringify(sendPayload({ ...f, to: f.to || DEFAULT_PKG, title: f.title || '标题' }, false)).replace(/'/g, `'\\''`);
   return `curl ${location.origin}/api/send \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d '${json}'`;
 }
 function renderSend() {
   const f = S.sendForm || (S.sendForm = {
-    to: recentPkgs()[0] || '', title: '测试通知', body: '来自 XPush 管理后台的测试推送', link: '', device: '', importance: '',
+    to: DEFAULT_PKG, title: '测试通知', body: '来自 XPush 管理后台的测试推送', link: '', device: '', importance: '',
     channel: '', collapse_id: '', icon: '', small_icon: '', ttl: '', user_id: '0', more: false,
   });
   const devs = S.devices.filter(d => !d.revoked_at);
@@ -1112,9 +1108,9 @@ function renderSend() {
     el.addEventListener('change', on);
     return el;
   };
-  const pkgList = h('datalist', { id: 'pkg-list' }, [...new Set([...recentPkgs(), ...Object.keys(APPS)])].map(p => opt(p, APPS[p] || '')));
-  const to = bind('to', h('input', { type: 'text', list: 'pkg-list', required: true, class: 'mono', placeholder: 'org.telegram.messenger', autocomplete: 'off', spellcheck: 'false' }));
-  const chips = h('div', { class: 'chips' }, recentPkgs().slice(0, 6).map(p => h('button', {
+  const pkgList = h('datalist', { id: 'pkg-list' }, [...new Set([...savedPkgs(), ...Object.keys(APPS)])].map(p => opt(p, APPS[p] || '')));
+  const to = bind('to', h('input', { type: 'text', list: 'pkg-list', required: true, class: 'mono', placeholder: DEFAULT_PKG, autocomplete: 'off', spellcheck: 'false' }));
+  const chips = h('div', { class: 'chips' }, quickPkgs().map(p => h('button', {
     type: 'button', class: 'chip', title: p, onclick: () => { to.value = p; f.to = p; update(); },
   }, APPS[p] || p)));
   const title = bind('title', h('input', { type: 'text', maxlength: 256, required: true }));
@@ -1140,7 +1136,7 @@ function renderSend() {
   const cancelBtn = h('button', { type: 'button', class: 'btn', title: '撤回带有同一替换标识的通知' }, icon('undo', 16), '撤回');
   const formErr = h('p', { class: 'form-error', role: 'alert', hidden: true });
   const form = h('form', { class: 'card card-body stack', novalidate: true },
-    field('以哪个应用的名义显示', to, '填包名。通知会用这个应用的名字和图标显示，点按打开它。'), chips.childNodes.length ? chips : null,
+    field('以哪个应用的名义显示', to, '填包名。通知会用这个应用的名字和图标显示，点按打开它。'), chips,
     field('标题', title), field('正文', body), field('点按后打开（可选）', link), more, formErr,
     h('div', { class: 'form-actions' }, sendBtn, cancelBtn));
 
@@ -1165,7 +1161,7 @@ function renderSend() {
     cancelBtn.disabled = !f.collapse_id;
   }
   function check(cancel) {
-    if (!PKG_RE.test(f.to.trim())) return ERR.invalid_to + '，例如 org.telegram.messenger';
+    if (!PKG_RE.test(f.to.trim())) return `${ERR.invalid_to}，例如 ${DEFAULT_PKG}`;
     if (cancel) return f.collapse_id ? '' : '撤回需要先在“更多选项”里填写替换标识';
     return f.title.trim() ? '' : '标题不能为空';
   }

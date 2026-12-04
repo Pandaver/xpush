@@ -7,7 +7,7 @@
   --c-ok:#2a6ae0;--c-fail:#d03b3b;--c-other:#9aa3ae;
   --shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.05);
   --shadow-lg:0 16px 40px rgba(16,24,40,.16),0 2px 6px rgba(16,24,40,.08);
-  --r:16px;
+  --r:16px;--page:1600px;
   --font:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
   --mono:ui-monospace,"JetBrains Mono","Cascadia Mono",Consolas,Menlo,monospace;
 }
@@ -56,11 +56,12 @@ code{background:var(--surface-3);padding:1px 6px;border-radius:6px;word-break:br
 .side-logout{display:flex;align-items:center;gap:11px;height:40px;padding:0 12px;border:0;border-radius:10px;background:none;color:var(--text-3);cursor:pointer;text-align:left;font-weight:560}
 .side-logout:hover{background:var(--surface-2);color:var(--text)}
 .main{min-width:0;padding:0 32px 56px}
-.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;height:68px;margin:0 -32px 4px;padding:0 32px;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+/* The header spans the full width (sticky blur) but its content lines up with .view. */
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;height:68px;margin:0 -32px 4px;padding:0 calc(32px + max(0px,(100% - var(--page)) / 2));background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .top h1{flex:1;min-width:0;font-size:21px;font-weight:700;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .top-actions{display:flex;gap:8px}
 .top-logo,.top .top-logout{display:none}
-.view{max-width:1180px;display:flex;flex-direction:column;gap:16px;transition:opacity .15s}
+.view{max-width:var(--page);margin:0 auto;display:flex;flex-direction:column;gap:16px;transition:opacity .15s}
 .view.stale{opacity:.6}
 .tabbar{display:none}
 
@@ -71,7 +72,7 @@ code{background:var(--surface-3);padding:1px 6px;border-radius:6px;word-break:br
 .card-head .hint{font-size:12.5px;color:var(--text-3)}
 .card-body{padding:14px 18px 18px}
 .col{display:flex;flex-direction:column;gap:16px;min-width:0}
-.split{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;align-items:start}
+.ov{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;align-items:start}
 .page-intro{color:var(--text-2);font-size:13.5px;max-width:760px}
 .section-title{font-size:13px;font-weight:650;color:var(--text-2);margin:6px 2px -4px}
 
@@ -102,7 +103,6 @@ code{background:var(--surface-3);padding:1px 6px;border-radius:6px;word-break:br
 .badge.warn{background:var(--warn-soft);color:var(--warn)}
 .badge.bad{background:var(--bad-soft);color:var(--bad)}
 .badge.accent{background:var(--accent-soft);color:var(--accent-ink)}
-.badge.outline{background:none;border:1px solid var(--line-2);color:var(--text-3);font-weight:550}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--text-3);flex:none}
 .dot.ok{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
 .dot.bad{background:var(--bad)}
@@ -208,6 +208,7 @@ table.data tr:last-child td{border-bottom:0}
 .feed-time small{display:block;font-size:11.5px;color:var(--text-3)}
 .feed-main{min-width:0}
 .feed-main b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.feed-main b.none{color:var(--text-3);font-weight:550}
 .feed-main small{display:block;font-size:12px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .reasons{display:flex;flex-direction:column;margin-top:8px}
@@ -255,7 +256,7 @@ table.data tr:last-child td{border-bottom:0}
 /* ---------- send ---------- */
 .send{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px;align-items:start}
 .send-side{position:sticky;top:72px;display:flex;flex-direction:column;gap:16px;min-width:0}
-.notif{display:flex;gap:12px;padding:12px 14px;border-radius:20px;background:var(--surface-2);border:1px solid var(--line)}
+.notif{display:flex;gap:12px;max-width:460px;padding:12px 14px;border-radius:20px;background:var(--surface-2);border:1px solid var(--line)}
 .notif-app{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;font-size:11px;font-weight:700;flex:none}
 .notif-main{flex:1;min-width:0}
 .notif-top{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)}
@@ -315,7 +316,14 @@ dialog.dlg::backdrop{background:rgba(10,12,16,.45);backdrop-filter:blur(2px)}
 /* ---------- responsive ---------- */
 @media (max-width:1100px){
   .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .split,.send{grid-template-columns:minmax(0,1fr)}
+  .send{grid-template-columns:minmax(0,1fr)}
+  /* Overview in one column: chart, devices, recent, failures, server. */
+  .ov{display:flex;flex-direction:column;align-items:stretch}
+  .ov>.col{display:contents}
+  .ov>.col>*{order:3}
+  .ov>.col>:first-child{order:1}
+  .ov>.col:last-child>:first-child{order:2}
+  .ov>.col:last-child>:not(:first-child){order:4}
   .send-side{position:static}
   .row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px 18px}
   .row>:first-child{grid-column:1/-1}
@@ -329,7 +337,7 @@ dialog.dlg::backdrop{background:rgba(10,12,16,.45);backdrop-filter:blur(2px)}
   .top h1{font-size:18px}
   .top-logo{display:block}
   .top .top-logout{display:inline-grid}
-  .view{gap:12px}
+  .view,.ov{gap:12px}
   .tiles{gap:12px}
   .tile{padding:14px}
   .tile-value{font-size:24px}
