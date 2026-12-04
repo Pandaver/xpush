@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"image/png"
@@ -26,15 +27,28 @@ import (
 	"xpush/server/internal/store"
 )
 
-const Version = "0.3.0"
+const Version = "0.3.1"
+const SetupWindow = 30 * time.Minute
+
+type adminPassword struct {
+	hash        config.PasswordHash
+	tag, source string
+}
+
+func parseAdminPassword(encoded, source string) (adminPassword, error) {
+	hash, err := config.ParsePasswordHash(encoded)
+	if err != nil {
+		return adminPassword{}, err
+	}
+	return adminPassword{hash: hash, tag: config.Digest(encoded)[:16], source: source}, nil
+}
 
 type Server struct {
 	db         *store.Store
 	log        *slog.Logger
 	cfg        config.Config
 	started    time.Time
-	password   config.PasswordHash
-	pwTag      string
+	password   adminPassword // Protected by login.mu.
 	authMu     sync.RWMutex
 	auth       store.Credentials
 	limitsMu   sync.Mutex
@@ -47,15 +61,19 @@ type Server struct {
 
 func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 	s := &Server{db: db, log: log, started: time.Now(), hits: map[int64][]time.Time{}, slots: map[string]*slot{}}
-	if c.AdminPasswordHash != "" {
-		var err error
-		s.password, err = config.ParsePasswordHash(c.AdminPasswordHash)
-		if err != nil {
-			return nil, err
-		}
-		s.pwTag = config.Digest(c.AdminPasswordHash)[:16]
-	}
 	ctx := context.Background()
+	encoded, source := c.AdminPasswordHash, "config"
+	var err error
+	if encoded == "" {
+		encoded, err = db.AdminPasswordHash(ctx)
+		source = "database"
+	}
+	if err == nil {
+		s.password, err = parseAdminPassword(encoded, source)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if err := db.Import(ctx, c, log); err != nil {
 		return nil, err
 	}
@@ -66,6 +84,9 @@ func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 	}
 	if len(s.auth.API) == 0 || len(s.auth.Devices) == 0 {
 		log.Warn("missing_credentials", "api_tokens", len(s.auth.API), "devices", len(s.auth.Devices))
+	}
+	if s.password.source == "" {
+		log.Warn("admin_setup_open", "deadline", s.started.Add(SetupWindow).UTC().Format(time.RFC3339Nano))
 	}
 	return s, nil
 }
@@ -151,6 +172,12 @@ func fail(w http.ResponseWriter, status int, reason string) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	if path == "/" {
+		if methodAllowed(w, r.Method, "GET, HEAD") {
+			http.Redirect(w, r, "/admin/", http.StatusFound)
+		}
+		return
+	}
 	if path == "/admin" || strings.HasPrefix(path, "/admin/") {
 		s.admin(w, r)
 		return
@@ -494,7 +521,9 @@ func (s *Server) Cleanup(ctx context.Context) {
 		}
 	}
 	s.limitsMu.Unlock()
-	expired, err := s.db.Cleanup(ctx, now, s.pwTag)
+	s.login.mu.RLock()
+	expired, err := s.db.Cleanup(ctx, now, s.password.tag)
+	s.login.mu.RUnlock()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		s.log.Error("cleanup_failed", "error", err)
 		return

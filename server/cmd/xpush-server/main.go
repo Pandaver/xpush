@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -27,6 +28,19 @@ func main() {
 	}
 	flag.StringVar(&path, "config", path, "TOML configuration file")
 	flag.Parse()
+	if flag.Arg(0) == "reset-admin-password" {
+		// Accept -config on either side of the subcommand.
+		flag.CommandLine.Parse(flag.Args()[1:])
+		if flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "unexpected positional argument")
+			os.Exit(2)
+		}
+		if err := resetAdminPassword(path, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if flag.NArg() != 0 {
 		if flag.NArg() != 1 || flag.Arg(0) != "hash-password" {
 			fmt.Fprintln(os.Stderr, "unexpected positional argument")
@@ -46,6 +60,26 @@ func main() {
 		log.Error("server_failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+func resetAdminPassword(path string, out io.Writer) error {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return err
+	}
+	db, err := store.Open(filepath.Join(filepath.Dir(path), "xpush.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := db.ResetAdminPassword(context.Background()); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "已清除后台密码。重启服务后 30 分钟内打开 /admin/ 重新设置。")
+	if cfg.AdminPasswordHash != "" {
+		fmt.Fprintln(out, "配置文件中的 admin_password_hash 仍然生效，需要先删除它")
+	}
+	return nil
 }
 
 func run(ctx context.Context, log *slog.Logger, path string) error {

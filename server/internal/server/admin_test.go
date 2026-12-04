@@ -92,9 +92,6 @@ func errorCode(t *testing.T, data []byte, want string) {
 
 func TestAdminRoutesAndSecurity(t *testing.T) {
 	a := adminClient{fixture: setup(t, 120)}
-	for _, path := range []string{"login", "session", "unknown", "devices"} {
-		errorCode(t, a.call(t, "POST", "/admin/api/"+path, "", 503).Body.Bytes(), "admin_disabled")
-	}
 	for path, mime := range map[string]string{"/admin/": "text/html; charset=utf-8", "/admin/app.js": "text/javascript; charset=utf-8", "/admin/app.css": "text/css; charset=utf-8", "/admin/logo.svg": "image/svg+xml"} {
 		for _, method := range []string{"HEAD", "GET"} {
 			w := a.call(t, method, path, "", 200)
@@ -134,9 +131,7 @@ func TestLoginSessionAndRotation(t *testing.T) {
 	a := newAdmin(t)
 	a.call(t, "POST", "/admin/api/login", `{"password":"wrong"}`, 401)
 	a.signIn(t)
-	if got := decode[struct{ Version string }](t, a.call(t, "GET", "/admin/api/session", "", 200).Body.Bytes()); got.Version != "0.3.0" {
-		t.Fatal(got)
-	}
+	checkSession(t, a, "config")
 	old := a.cookie
 	a.signIn(t)
 	newCookie := a.cookie
@@ -420,7 +415,7 @@ func TestLimitsCleanupAndExpiry(t *testing.T) {
 	a := newAdmin(t)
 	now := time.Now()
 	a.app.login.byIP = map[string][]time.Time{"ip": {now.Add(-17 * time.Minute), now.Add(-16 * time.Minute), now.Add(-15 * time.Minute), now.Add(-14 * time.Minute), now.Add(-13 * time.Minute)}}
-	if _, wait := a.app.login.verify("ip", func() bool { t.Fatal("verification during lock"); return true }, a.app.log); wait <= 0 || wait > 2*time.Minute {
+	if _, wait := a.app.login.verifyLocked("ip", func() bool { t.Fatal("verification during lock"); return true }, a.app.log); wait <= 0 || wait > 2*time.Minute {
 		t.Fatal(wait)
 	}
 	a.app.login.cleanup(now.Add(3 * time.Minute))
@@ -430,7 +425,7 @@ func TestLimitsCleanupAndExpiry(t *testing.T) {
 	for i := range 10000 {
 		a.app.login.byIP[strconv.Itoa(i)] = []time.Time{now.Add(time.Duration(i) * time.Nanosecond)}
 	}
-	a.app.login.verify("new", func() bool { return false }, a.app.log)
+	a.app.login.verifyLocked("new", func() bool { return false }, a.app.log)
 	if len(a.app.login.byIP) != 10000 || a.app.login.byIP["0"] != nil {
 		t.Fatal("IP eviction")
 	}

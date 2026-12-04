@@ -172,7 +172,7 @@ func TestSessionValidityAndCleanup(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
 	hash := config.Digest(NewSecret())
-	if err := s.StartSession(ctx, hash, "", "ip", "agent", "tag", now); err != nil {
+	if err := s.StartSession(ctx, AdminSession{Hash: hash, IP: "ip", Agent: "agent", Tag: "tag", Created: now}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -189,7 +189,7 @@ func TestSessionValidityAndCleanup(t *testing.T) {
 			t.Fatal(seen, err)
 		}
 	}
-	if err := s.StartSession(ctx, "expired", "", "ip", "agent", "changed", now.Add(-SessionLifetime)); err != nil {
+	if err := s.StartSession(ctx, AdminSession{Hash: "expired", Tag: "changed", Created: now.Add(-SessionLifetime)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Cleanup(ctx, now, "changed"); err != nil {
@@ -198,6 +198,41 @@ func TestSessionValidityAndCleanup(t *testing.T) {
 	var n int
 	if err := s.db.QueryRow("SELECT count(*) FROM admin_sessions").Scan(&n); err != nil || n != 0 {
 		t.Fatal(n, err)
+	}
+}
+
+func TestPasswordAndSessionCommitTogether(t *testing.T) {
+	s := openStore(t, ":memory:")
+	ctx := t.Context()
+	session := AdminSession{Hash: config.Digest(NewSecret()), Tag: "original", Created: time.Now()}
+	if err := s.SetAdminPassword(ctx, "original", true, session); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAdminPassword(ctx, "duplicate", true, session); !errors.Is(err, ErrPasswordSet) {
+		t.Fatal("setup overwrote an existing password", err)
+	}
+	_, err := s.db.Exec(`CREATE TRIGGER reject_session BEFORE INSERT ON admin_sessions
+		BEGIN SELECT RAISE(ABORT,'session insert failed'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAdminPassword(ctx, "replacement", false, session); err == nil {
+		t.Fatal("expected session insert failure")
+	}
+	if hash, err := s.AdminPasswordHash(ctx); err != nil || hash != "original" {
+		t.Fatal("failed change did not restore password", err)
+	}
+	if ok, err := s.Session(ctx, session.Hash, session.Tag, time.Now()); err != nil || !ok {
+		t.Fatal("failed change did not restore session", err)
+	}
+	if err := s.ResetAdminPassword(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetAdminPassword(ctx, "initial", true, session); err == nil {
+		t.Fatal("expected first session insert failure")
+	}
+	if _, err := s.AdminPasswordHash(ctx); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("failed setup left a password", err)
 	}
 }
 

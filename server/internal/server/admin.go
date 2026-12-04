@@ -96,7 +96,7 @@ func matchAdmin(path string) adminRoute {
 	route := adminRoute{endpoint: parts[0]}
 	if len(parts) == 1 {
 		switch route.endpoint {
-		case "login", "logout", "send", "cancel":
+		case "login", "logout", "send", "cancel", "setup", "password":
 			route.methods = "POST"
 		case "session", "overview", "icons":
 			route.methods = "GET"
@@ -152,11 +152,20 @@ func validOrigin(r *http.Request) bool {
 }
 
 func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
-	if s.pwTag == "" {
-		fail(w, 503, "admin_disabled")
+	path := r.URL.EscapedPath()
+	s.login.mu.RLock()
+	password := s.password
+	s.login.mu.RUnlock()
+	if password.source == "" && path != "/admin/api/setup" {
+		deadline := s.started.Add(SetupWindow)
+		if time.Now().Before(deadline) {
+			reply(w, 503, map[string]any{"error": "setup_required", "setup_deadline": deadline.UnixMilli()})
+		} else {
+			fail(w, 503, "setup_expired")
+		}
 		return
 	}
-	rt := matchAdmin(r.URL.EscapedPath())
+	rt := matchAdmin(path)
 	if rt.methods == "" {
 		fail(w, 404, "not_found")
 		return
@@ -168,8 +177,8 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "bad_origin")
 		return
 	}
-	if rt.endpoint != "login" && rt.endpoint != "logout" && rt.endpoint != "session" {
-		if !s.requireSession(w, r) {
+	if rt.endpoint != "login" && rt.endpoint != "logout" && rt.endpoint != "session" && rt.endpoint != "setup" {
+		if !s.requireSession(w, r, password.tag) {
 			return
 		}
 	}
@@ -181,13 +190,17 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch rt.endpoint {
+	case "setup":
+		s.setupAdmin(w, r, password)
+	case "password":
+		s.changeAdminPassword(w, r, password)
 	case "login":
 		s.loginAdmin(w, r)
 	case "logout":
 		s.logoutAdmin(w, r)
 	case "session":
-		if s.requireSession(w, r) {
-			reply(w, 200, map[string]string{"version": Version})
+		if s.requireSession(w, r, password.tag) {
+			reply(w, 200, map[string]string{"version": Version, "password_source": password.source})
 		}
 	case "send", "cancel":
 		s.enqueue(w, r, rt.endpoint == "cancel", store.TokenAuth{})
@@ -202,10 +215,10 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) requireSession(w http.ResponseWriter, r *http.Request, tag string) bool {
 	hash := cookieHash(r)
 	if hash != "" {
-		ok, err := s.db.Session(r.Context(), hash, s.pwTag, time.Now())
+		ok, err := s.db.Session(r.Context(), hash, tag, time.Now())
 		if err != nil {
 			s.dbError(w, err)
 			return false

@@ -2,7 +2,9 @@ listen = ":8080"
 rate_limit_per_min = 120
 queue_limit = 1000
 
-# 可选。用 xpush-server hash-password 生成完整值后取消注释。
+# 可选。默认在服务启动后 30 分钟内打开网页设置密码，哈希存入数据库。
+# 如需由配置管理密码，用 xpush-server hash-password 生成完整值后取消注释。
+# 配置优先于数据库；启用此项后只能在配置文件中修改密码。
 # admin_password_hash = 'pbkdf2-sha256$600000$<salt>$<key>'
 
 # 以下两段仅用于首次导入。可删除两段，改由管理后台创建凭据。

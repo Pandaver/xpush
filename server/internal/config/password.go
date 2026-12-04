@@ -60,12 +60,16 @@ func HashPassword(input io.Reader) (string, error) {
 		return "", errors.New("cannot read password line (4 KiB maximum)")
 	}
 	line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
-	if !utf8.Valid(line) || utf8.RuneCount(line) < 10 {
+	return GeneratePasswordHash(string(line))
+}
+
+func GeneratePasswordHash(password string) (string, error) {
+	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < 10 {
 		return "", errors.New("password must contain at least 10 Unicode characters")
 	}
 	var salt [16]byte
 	rand.Read(salt[:])
-	key, err := pbkdf2.Key(sha256.New, string(line), salt[:], 600000, 32)
+	key, err := pbkdf2.Key(sha256.New, password, salt[:], 600000, 32)
 	if err != nil {
 		return "", errors.New("cannot derive password hash")
 	}

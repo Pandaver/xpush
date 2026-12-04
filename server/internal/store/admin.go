@@ -51,14 +51,62 @@ func (s *Store) DeleteIcon(ctx context.Context, name string) error {
 
 const SessionLifetime = 30 * 24 * time.Hour
 
-func (s *Store) StartSession(ctx context.Context, hash, oldHash, ip, agent, tag string, now time.Time) error {
+type AdminSession struct {
+	Hash, OldHash, IP, Agent, Tag string
+	Created                       time.Time
+}
+
+func (session AdminSession) insert(ctx context.Context, tx *sql.Tx) error {
+	if session.OldHash != "" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM admin_sessions WHERE hash=?", session.OldHash); err != nil {
+			return err
+		}
+	}
+	now := session.Created
+	_, err := tx.ExecContext(ctx, `INSERT INTO admin_sessions(hash,created_at,expires_at,last_seen_at,ip,user_agent,pw_tag) VALUES(?,?,?,?,?,?,?)`, session.Hash, now.UnixMilli(), now.Add(SessionLifetime).UnixMilli(), now.UnixMilli(), session.IP, session.Agent, session.Tag)
+	return err
+}
+
+func (s *Store) StartSession(ctx context.Context, session AdminSession) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error { return session.insert(ctx, tx) })
+}
+
+func (s *Store) AdminPasswordHash(ctx context.Context) (string, error) {
+	var encoded string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='admin_password_hash'").Scan(&encoded)
+	return encoded, err
+}
+
+var ErrPasswordSet = errors.New("admin password already set")
+
+func (s *Store) SetAdminPassword(ctx context.Context, encoded string, setup bool, session AdminSession) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
-		if oldHash != "" {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM admin_sessions WHERE hash=?", oldHash); err != nil {
+		if setup {
+			err := requireRow(tx.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES('admin_password_hash',?) ON CONFLICT(key) DO NOTHING", encoded))
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrPasswordSet
+			}
+			if err != nil {
+				return err
+			}
+		} else {
+			if err := requireRow(tx.ExecContext(ctx, "UPDATE meta SET value=? WHERE key='admin_password_hash'", encoded)); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM admin_sessions"); err != nil {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO admin_sessions(hash,created_at,expires_at,last_seen_at,ip,user_agent,pw_tag) VALUES(?,?,?,?,?,?,?)`, hash, now.UnixMilli(), now.Add(SessionLifetime).UnixMilli(), now.UnixMilli(), ip, agent, tag)
+		return session.insert(ctx, tx)
+	})
+}
+
+func (s *Store) ResetAdminPassword(ctx context.Context) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM meta WHERE key='admin_password_hash'"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM admin_sessions")
 		return err
 	})
 }

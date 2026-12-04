@@ -38,6 +38,8 @@
         client_max_body_size 128k;
     }
 
+    location = / { proxy_pass http://127.0.0.1:18900; }
+
     location = /admin {
         proxy_pass http://127.0.0.1:18900;
         proxy_set_header Host $host;

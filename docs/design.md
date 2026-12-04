@@ -52,7 +52,9 @@
   ```
 - 数据库首次初始化时生成 `epoch`（随机 UUID），存在 meta 表；库重建后 epoch 改变，客户端据此重置 ack（见 §2.2）。
 - 所有 `/api/*` 都要 `Authorization: Bearer <api_token>`（对出示的 token 取 SHA-256 后查有效凭据缓存，逐次校验期限，**不接受** URL 参数传 token）。`/healthz` 和后台静态资源可直接访问。
-- `/admin/` 以管理员密码登录，提供 token、设备、图标管理、送达统计和测试推送。配置可选 `admin_password_hash`，省略时管理 API 返回 503。会话 Cookie 仅限 HTTPS，绝对有效期 30 天。
+- 根路径的 GET 和 HEAD 返回 302，跳转到 `/admin/`。后台提供 token、设备、图标管理、送达统计和测试推送。管理员密码优先取配置中的 `admin_password_hash`，其次取 SQLite 的同名 `meta` 项。启动时校验所用哈希。
+- 两处均无密码时，进程启动后的前 30 分钟允许通过 `POST /admin/api/setup` 首次设置。其他管理 API 在窗口内返回 503 `setup_required` 和截止时间（Unix 毫秒），窗口结束后返回 503 `setup_expired`。重启服务可重新开放设置窗口。
+- 会话 Cookie 仅限 HTTPS，绝对有效期 30 天。数据库密码可在后台修改，校验旧密码时与登录共用限速。首次设置和改密成功均签发新会话，改密同时注销全部旧会话。忘记密码时用 `reset-admin-password` 清除数据库密码及会话，重启后重新读取密码来源。
 - SQLite 版本 2 新增 `api_tokens`、`device_credentials`、`admin_sessions`。凭据和会话只存哈希，凭据另存六位前缀。启动时仅导入未见过的 API token，以及 ID 和哈希均未见过的设备。已作废记录保留。配置凭据可为空，后台修改立即更新鉴权缓存。
 - `history` 保存目标包名与发送 token ID，`queue` 也记录 token ID 以便补回历史；后台发送记 0。设备作废会清空其队列，重置和作废都会断开其连接。
 

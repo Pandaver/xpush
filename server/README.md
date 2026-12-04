@@ -34,13 +34,24 @@ docker compose logs -f xpush
 
 ## 开启管理后台
 
-在含有 Compose 配置的目录用 Bash 运行下列命令，输入至少 10 个字符的管理员密码。终端只显示生成的 PBKDF2 哈希。
+首次部署后，在服务启动的 **30 分钟内**打开 `https://<域名>/`，会自动跳转到 `/admin/`。设置管理员密码后会自动登录。密码至少 10 个 Unicode 码点，UTF-8 编码最多 1024 字节。错过窗口时，在 Compose 目录执行 `docker compose restart xpush`，然后重新打开页面。
+
+网页设置的密码以 PBKDF2 哈希保存在数据库中，服务重启后继续生效。在后台修改密码需要输入当前密码。修改成功后，当前浏览器取得新会话，其他会话全部失效。
+
+忘记密码时，在 Compose 目录依次执行以下命令，然后在新的 30 分钟窗口内打开后台。重置命令可在服务运行时执行，会清除数据库中的管理员密码和所有管理会话；服务在重启时重新读取密码来源。
+
+```sh
+docker compose exec xpush xpush-server reset-admin-password
+docker compose restart xpush
+```
+
+**使用配置文件管理密码（可选）**。配置中的 `admin_password_hash` 优先于数据库密码。启用此项后，密码只能通过配置文件修改。若要在重置后使用网页设置，请在重启前删除该项。要生成配置所需的哈希，在 Compose 目录用 Bash 执行以下命令，输入至少 10 个字符的密码。
 
 ```bash
 IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose exec -T xpush xpush-server hash-password; unset P
 ```
 
-容器未运行时，将管道中的 `docker compose exec -T xpush xpush-server hash-password` 换成 `docker compose run --rm -T xpush hash-password`。把输出放进 `data/config.toml` 顶部的 `admin_password_hash = '…'`，放在任何 `[[...]]` 段之前，然后运行 `docker compose restart xpush`。通过 HTTPS 访问 `https://push.example.com/admin/`。更换密码哈希并重启后，旧会话立即失效。
+容器未运行时，将管道中的 `docker compose exec -T xpush xpush-server hash-password` 换成 `docker compose run --rm -T xpush hash-password`。把输出放进 `data/config.toml` 顶部的 `admin_password_hash = '…'`，放在任何 `[[...]]` 段之前，然后运行 `docker compose restart xpush`。更换密码哈希并重启后，旧会话失效。
 
 升级时停服备份整个数据目录，再用新版镜像启动。服务会将旧 SQLite 库迁至版本 2，并在每次启动时导入配置中尚未入库的凭据。数据库只保存 token 的 SHA-256 和供辨认的前六位。已有记录保留后台设置和作废状态。设备重置后，旧配置不会覆盖新凭据。在后台确认导入后，建议从配置中删除 `[[api_tokens]]` 和 `[[devices]]` 明文段。此后在后台创建、修改和作废凭据均即时生效。回退旧服务须恢复升级前的数据库备份。
 

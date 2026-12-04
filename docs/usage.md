@@ -30,7 +30,9 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
 
 ## 管理后台
 
-通过 HTTPS 打开 `https://push.example.com/admin/`，用管理员密码登录。首次启用时请按服务端说明生成密码哈希并重启。[开启管理后台](../server/README.md#开启管理后台)
+打开 `https://push.example.com/` 会自动进入管理后台。首次部署后，在服务启动的 30 分钟内设置管理员密码，随后即可管理设备。若窗口已过，执行 `docker compose restart xpush` 后再打开页面。已有密码时直接登录。
+
+网页设置的密码可在后台修改，修改后其他会话需重新登录。忘记密码时，执行 `docker compose exec xpush xpush-server reset-admin-password`，再重启服务。配置文件中的 `admin_password_hash` 优先级更高，使用它时请在配置文件中改密；要恢复网页设置，请在重置后、重启前删除该项。[开启管理后台](../server/README.md#开启管理后台)
 
 - 在 Token 页为调用方创建凭据，按需填写允许的包名和过期时间。设置包名限制后，仅允许发送和撤回指定包的推送。
 - 在设备页创建设备，复制一次性显示的 token 到该手机的 `/data/adb/xpush/config.toml`。重置会换发 token 并断开连接，更新手机配置后重新连接。作废还会清除待送达队列。
