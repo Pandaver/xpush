@@ -1,0 +1,10 @@
+server = "wss://push.example.com/ws"
+token = "<device token>"
+module_dir = "/data/adb/modules/xpush"
+allow_packages = []
+hb_initial = 240
+hb_min = 60
+hb_step = 120
+hb_max_mobile = 1680
+hb_max_wifi = 3600
+log_level = "info"

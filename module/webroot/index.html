@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>XPush · 推送管理</title>
+<style>
+:root {
+    color-scheme:light dark;
+    --bg:#f6f7f4;
+    --paper:#fff;
+    --ink:#182921;
+    --muted:#50645a;
+    --line:#c9d2cb;
+    --control-border:#788a7e;
+    --accent:#146046;
+    --active:#e1eee6;
+    --error:#973b31;
+    font:16px/1.55 Roboto,"Noto Sans CJK SC",sans-serif
+}
+@media(prefers-color-scheme:dark) {
+    :root {
+        --bg:#141b18;
+        --paper:#1c2620;
+        --ink:#e6eee7;
+        --muted:#b0c2b6;
+        --line:#425449;
+        --control-border:#738b7b;
+        --accent:#8cdeb4;
+        --active:#274838;
+        --error:#ffb7a8
+    }
+}
+* {
+    box-sizing:border-box
+}
+body {
+    margin:0;
+    background:var(--bg);
+    color:var(--ink);
+    font-variant-numeric:tabular-nums
+}
+main {
+    max-width:46rem;
+    margin:auto;
+    padding:1.6rem max(1.1rem,env(safe-area-inset-right)) max(2rem,env(safe-area-inset-bottom)) max(1.1rem,env(safe-area-inset-left))
+}
+header,.heading {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:.7rem
+}
+h1 {
+    margin:0;
+    font-size:2rem;
+    letter-spacing:-.035em
+}
+h2 {
+    margin:1.5rem 0 .55rem;
+    font-size:1.25rem
+}
+h3 {
+    margin:1.35rem 0 .45rem;
+    font-size:1rem
+}
+.heading h2 {
+    margin:0
+}
+section {
+    margin-top:1.4rem
+}
+button,input,textarea {
+    font:inherit
+}
+button {
+    color:var(--ink);
+    cursor:pointer;
+    min-height:44px;
+    padding:.45rem .95rem;
+    background:var(--paper);
+    border:1px solid var(--line);
+    border-radius:.5rem
+}
+button:hover {
+    background:var(--active)
+}
+button:disabled {
+    opacity:.6;
+    cursor:wait
+}
+button.primary {
+    background:var(--ink);
+    color:var(--bg);
+    border-color:var(--ink)
+}
+:focus-visible {
+    outline:3px solid var(--accent);
+    outline-offset:2px
+}
+::selection {
+    background:var(--accent);
+    color:var(--bg)
+}
+nav {
+    display:flex;
+    margin:1.35rem 0;
+    border-bottom:1px solid var(--line)
+}
+nav button {
+    flex:1;
+    background:none;
+    border:0;
+    border-radius:0;
+    border-bottom:3px solid transparent;
+    color:var(--muted);
+    padding:.55rem .1rem
+}
+nav [aria-current=page] {
+    color:var(--accent);
+    font-weight:700;
+    border-bottom-color:var(--accent)
+}
+dl {
+    margin:0
+}
+dl>div {
+    display:grid;
+    grid-template-columns:minmax(6em,1fr) minmax(0,2fr);
+    gap:1rem;
+    padding:.53rem 0;
+    border-bottom:1px solid var(--line)
+}
+dt {
+    color:var(--muted)
+}
+dd {
+    margin:0;
+    text-align:right;
+    overflow-wrap:anywhere
+}
+.state {
+    font-weight:700;
+    color:var(--accent)
+}
+.state[data-state=error],.feedback.error {
+    color:var(--error)
+}
+label {
+    display:block;
+    margin:1rem 0
+}
+label span {
+    display:block;
+    margin-bottom:.3rem;
+    font-weight:600
+}
+input,textarea {
+    width:100%;
+    background:var(--paper);
+    color:var(--ink);
+    border:1px solid var(--control-border);
+    border-radius:.45rem;
+    padding:.7rem;
+    caret-color:var(--accent)
+}
+textarea {
+    resize:vertical
+}
+#configText,pre {
+    font:14px/1.6 "IBM Plex Mono",ui-monospace,monospace
+}
+pre {
+    background:var(--paper);
+    border:1px solid var(--line);
+    border-radius:.45rem;
+    margin:0;
+    padding:.85rem;
+    white-space:pre-wrap;
+    overflow-wrap:anywhere;
+    max-height:22rem;
+    overflow:auto
+}
+.feedback {
+    color:var(--muted);
+    overflow-wrap:anywhere
+}
+.feedback:empty {
+    display:none
+}
+#connection {
+    font-size:1.12rem
+}
+.group {
+    padding:.2rem 0 .5rem
+}
+small {
+    font-size:.85rem;
+    font-weight:400;
+    color:var(--muted)
+}
+[hidden] {
+    display:none!important
+}
+</style>
+</head>
+<body><main>
+<header><h1>XPush</h1><button id="restart" type="button">重启服务</button></header>
+<p class="feedback" id="actionResult" role="status"></p>
+<nav aria-label="管理页面"><button data-page="status" aria-current="page">状态</button><button data-page="config">配置</button><button data-page="test">测试通知</button><button data-page="logs">日志</button></nav>
+<section id="status"><div class="heading"><h2>连接状态</h2><span class="state" id="connection">—</span></div>
+<p class="feedback" id="statusError" role="status"></p><dl id="connectionRows"></dl>
+<h2>心跳</h2><dl id="heartbeats"></dl>
+<h2>各网络心跳</h2><div id="networks"></div>
+<h2>消息与重连</h2><dl id="delivery"></dl>
+<h3>失败原因</h3><dl id="failures"></dl>
+<h2>运行信息</h2><dl id="runtime"></dl></section>
+<section id="config" hidden><h2>服务配置</h2><form id="configForm">
+<label><span>config.toml</span><textarea id="configText" rows="15" spellcheck="false" autocapitalize="off" autocomplete="off" disabled></textarea></label>
+<button type="submit" class="primary" id="save" disabled>保存配置</button>
+<button type="button" id="reread">重新读取</button></form><p class="feedback" id="configResult" role="status"></p></section>
+<section id="test" hidden><h2>测试通知</h2><form id="notifyForm">
+<label><span>目标包名</span><input name="to" required autocapitalize="off" spellcheck="false" placeholder="tv.danmaku.bili"></label>
+<label><span>标题</span><input name="title" required></label>
+<label><span>正文 <small>选填</small></span><textarea name="body" rows="3"></textarea></label>
+<label><span>链接 <small>选填</small></span><input name="link" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="bilibili://video/170001"></label>
+<button type="submit" class="primary" id="notify">发送测试通知</button></form><p class="feedback" id="testResult" role="status"></p></section>
+<section id="logs" hidden><div class="heading"><h2>运行日志</h2><small>最近 100 行</small></div>
+<h3>xpushd.log</h3><pre id="daemonLog">—</pre><h3>service.log</h3><pre id="serviceLog">—</pre></section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const binary = '/data/adb/modules/xpush/bin/xpushd';
+const data = '/data/adb/xpush';
+const missing = '—';
+let callbackId = 0;
+function exec(command, timeout = 30000) {
+    return new Promise((resolve, reject) => {
+        if (typeof window.ksu?.exec !== 'function') {
+            reject(new Error('请在 KernelSU 管理器中打开模块 WebUI。'));
+            return;
+        }
+        const key = 'xpushCallback' + ++callbackId;
+        const cleanup = () => { clearTimeout(timer); delete window[key]; };
+        const timer = setTimeout(() => { cleanup(); reject(new Error('尚未收到命令结果，请检查服务日志。')); }, timeout);
+        window[key] = (code, stdout, stderr) => {
+            cleanup();
+            if (Number(code) === 0) resolve(String(stdout ?? ''));
+            else reject(new Error(String(stderr || stdout || ('命令退出码 ' + code)).trim()));
+        };
+        try { window.ksu.exec(command, '{}', key); }
+        catch (error) { cleanup(); reject(error); }
+    });
+}
+function encode(text) {
+    let bytes = '';
+    for (const n of new TextEncoder().encode(text)) bytes += String.fromCharCode(n);
+    return btoa(bytes);
+}
+function decode(text) {
+    return new TextDecoder('utf-8', {fatal:true}).decode(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
+}
+function feedback(id, message, error = false) {
+    $(id).classList.toggle('error', error);
+    $(id).textContent = message;
+}
+function display(value) { return value === '' || value == null ? missing : String(value); }
+function seconds(value) { return Number.isFinite(value) ? value + ' 秒' : missing; }
+function time(value) {
+    if (!Number.isFinite(value) || value <= 0) return missing;
+    return new Date(value * 1000).toLocaleString('zh-CN', {hour12:false});
+}
+function rows(node, entries) {
+    node.replaceChildren();
+    for (const [label, value] of entries) {
+        const row = document.createElement('div');
+        const name = document.createElement('dt'), text = document.createElement('dd');
+        name.textContent = label; text.textContent = display(value);
+        row.append(name, text); node.append(row);
+    }
+}
+function render(s) {
+    const state = s.auth_failed ? '认证失败' : s.running === false ? '未运行'
+        : s.connected === true ? '已连接' : s.connected === false ? '未连接' : missing;
+    $('connection').textContent = state;
+    $('connection').dataset.state = s.auth_failed ? 'error' : '';
+    rows($('connectionRows'), [['服务器',s.server],['当前网络',s.net_key],['接口',s.iface],
+        ['当前心跳间隔',seconds(s.t_current)],['连接时间',time(s.connected_since)]]);
+    const counts = [s.ping_piggyback, s.ping_backstop, s.ping_probe];
+    const total = counts.every(Number.isFinite) ? counts.reduce((a,b) => a+b, 0) : 0;
+    rows($('heartbeats'), [['搭车',counts[0]],['兜底',counts[1]],['试探',counts[2]],
+        ['兜底占比',total > 0 ? (100 * counts[1] / total).toFixed(1) + '%' : missing],['等待回应超时',s.pong_timeouts]]);
+    const nets = $('networks');
+    nets.replaceChildren();
+    for (const [key, net] of Object.entries(s.nets ?? {})) {
+        const name = document.createElement('h3'), list = document.createElement('dl');
+        name.textContent = key;
+        rows(list, [['心跳间隔',seconds(net?.t)],['连续兜底成功',net?.successes],
+            ['连续超时证据',net?.evidence],['锁定截止',net?.locked_until === 0 ? '未锁定' : time(net?.locked_until)]]);
+        nets.append(name, list);
+    }
+    if (!nets.childElementCount) nets.textContent = s.nets ? '暂无网络记录' : missing;
+    rows($('delivery'), [['重连次数',s.reconnects],['收到消息',s.msgs_received],['最近消息',time(s.last_msg_at)],
+        ['最近错误',s.last_error]]);
+    const failures = Object.entries(s.msgs_failed ?? {});
+    rows($('failures'), failures);
+    if (!failures.length) $('failures').textContent = s.msgs_failed ? '暂无失败记录' : missing;
+    rows($('runtime'), [['版本',s.version],['进程 PID',s.pid],['启动时间',time(s.started_at)],
+        ['通知进程重启',s.notifier_restarts],['射频事件监听',typeof s.uevent_active === 'boolean' ? (s.uevent_active ? '已启用' : '未启用') : missing],
+        ['定时器',s.alarm_clock]]);
+}
+let page = 'status', timer = null, refreshing = false, logsBusy = false, loaded = false, dirty = false;
+async function readLogs() {
+    if (logsBusy) return;
+    logsBusy = true;
+    try {
+        await Promise.all([['daemonLog','xpushd.log'],['serviceLog','service.log']].map(async ([id, name]) => {
+            try { $(id).textContent = (await exec('tail -n 100 ' + data + '/' + name)).trimEnd() || '日志为空'; }
+            catch (e) { $(id).textContent = '读取失败 · ' + e.message; }
+        }));
+    } finally { logsBusy = false; }
+}
+async function refresh() {
+    if (refreshing || document.hidden) return;
+    refreshing = true;
+    try {
+        const value = JSON.parse(await exec(binary + ' status'));
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('状态格式异常');
+        render(value); feedback('statusError', '');
+    } catch (e) { render({}); feedback('statusError', e.message, true); }
+    finally { refreshing = false; }
+}
+function poll() {
+    if (document.hidden) return;
+    refresh();
+    if (page === 'logs') readLogs();
+}
+function start() {
+    clearInterval(timer);
+    if (!document.hidden) { poll(); timer = setInterval(poll, 5000); }
+}
+async function readConfig() {
+    if (dirty && !window.confirm('重新读取会丢弃未保存的修改。继续吗？')) return;
+    $('reread').disabled = $('configText').disabled = $('save').disabled = true;
+    try {
+        const text = decode(await exec('base64 ' + data + '/config.toml'));
+        $('configText').value = text;
+        loaded = true; dirty = false; feedback('configResult', '');
+    } catch (e) { feedback('configResult', '读取配置失败 · ' + e.message, true); }
+    finally { $('reread').disabled = false; $('configText').disabled = $('save').disabled = !loaded; }
+}
+for (const button of document.querySelectorAll('nav button')) {
+    button.addEventListener('click', () => {
+        page = button.dataset.page;
+        for (const el of document.querySelectorAll('nav button')) {
+            if (el === button) el.setAttribute('aria-current','page'); else el.removeAttribute('aria-current');
+            $(el.dataset.page).hidden = el !== button;
+        }
+        if (page === 'logs') readLogs();
+        if (page === 'config' && !loaded && !$('reread').disabled) readConfig();
+    });
+}
+$('reread').onclick = readConfig;
+$('configText').oninput = () => { dirty = true; };
+$('configForm').onsubmit = async event => {
+    event.preventDefault();
+    if (!loaded || $('save').disabled) return;
+    $('save').disabled = $('reread').disabled = $('configText').disabled = true;
+    const payload = encode($('configText').value);
+    try {
+        await exec('umask 077; tmp=$(mktemp ' + data + '/.config.XXXXXX) || exit 1; ' +
+            'trap \'rm -f "$tmp"\' EXIT; printf %s \'' + payload + '\' | base64 -d > "$tmp" && ' +
+            'chmod 0600 "$tmp" && mv -f "$tmp" ' + data + '/config.toml');
+        dirty = false; feedback('configResult', '配置已保存，重启服务后生效。');
+    } catch (e) { feedback('configResult', '保存失败，请检查模块目录权限。', true); }
+    finally { $('save').disabled = $('reread').disabled = $('configText').disabled = false; }
+};
+$('notifyForm').onsubmit = async event => {
+    event.preventDefault();
+    if ($('notify').disabled) return;
+    const m = Object.fromEntries(new FormData(event.currentTarget));
+    m.op = 'post';
+    const payload = encode(JSON.stringify(m));
+    $('notify').disabled = true;
+    feedback('testResult', '正在等待通知结果…');
+    try {
+        const raw = await exec(binary + ' notify "$(echo \'' + payload + '\' | base64 -d)"', 600000);
+        const result = JSON.parse(raw);
+        if (result.ok !== true) throw new Error(result.err ?? result.msg ?? '返回结果异常');
+        feedback('testResult', '测试通知已发送。');
+    } catch (e) { feedback('testResult', '发送失败 · ' + e.message, true); }
+    finally { $('notify').disabled = false; }
+};
+$('restart').onclick = async () => {
+    $('restart').disabled = true;
+    try {
+        const out = await exec('sh /data/adb/modules/xpush/action.sh');
+        feedback('actionResult', out.trim().split('\n')[0] || '已请求重启');
+        await refresh();
+    } catch (e) { feedback('actionResult', e.message, true); }
+    finally { $('restart').disabled = false; }
+};
+document.addEventListener('visibilitychange', start);
+window.addEventListener('pagehide', () => clearInterval(timer));
+window.addEventListener('pageshow', start);
+render({});
+</script></body></html>
