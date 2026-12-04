@@ -1,0 +1,582 @@
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use clock::{Deadlines, LocalFuture};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, VecDeque},
+    fs, io,
+    net::IpAddr,
+    os::fd::RawFd,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{broadcast, watch},
+    time::timeout,
+};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{
+        handshake::server::{Request, Response},
+        Message,
+    },
+    WebSocketStream,
+};
+
+pub(super) struct Temp(pub(super) PathBuf);
+impl Temp {
+    pub(super) fn new() -> Self {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "xpushd-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+pub(super) struct Manual(watch::Sender<u64>);
+impl Manual {
+    pub(super) fn new() -> Rc<Self> {
+        Rc::new(Self(watch::channel(0).0))
+    }
+    pub(super) fn set(&self, ms: u64) {
+        self.0.send_replace(ms);
+    }
+}
+impl Deadlines for Manual {
+    fn now(&self) -> u64 {
+        *self.0.borrow()
+    }
+    fn until(&self, when: u64) -> LocalFuture<'_, ()> {
+        Box::pin(async move {
+            let mut rx = self.0.subscribe();
+            rx.wait_for(|v| *v >= when).await.unwrap();
+        })
+    }
+}
+#[derive(Default)]
+pub(super) struct FakePower {
+    on: Cell<usize>,
+    off: Cell<usize>,
+}
+impl wakelock::Power for Rc<FakePower> {
+    fn hold(&self) -> io::Result<()> {
+        self.on.set(self.on.get() + 1);
+        Ok(())
+    }
+    fn release(&self) -> io::Result<()> {
+        self.off.set(self.off.get() + 1);
+        Ok(())
+    }
+}
+struct FakeNet;
+impl netmon::Identify for FakeNet {
+    fn identify(&self, _: IpAddr) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
+        Box::pin(async {
+            Ok(Some(netmon::NetworkInfo {
+                key: "mobile".into(),
+                iface: "rmnet0".into(),
+                index: 5,
+                labels: BTreeMap::from([(15, 5), (18, 4)]),
+            }))
+        })
+    }
+}
+impl wakeup_thread::Monitor for FakeNet {
+    fn watch(&self, _: RawFd) -> io::Result<()> {
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct FakePost {
+    calls: RefCell<Vec<Value>>,
+    results: RefCell<VecDeque<Result<(), String>>>,
+}
+impl notifier::Post for FakePost {
+    fn post(&self, r: Value) -> LocalFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.borrow_mut().push(r);
+            self.results.borrow_mut().pop_front().unwrap_or(Ok(()))
+        })
+    }
+}
+fn delivery(dir: &Path, clock: Rc<Manual>, post: Rc<FakePost>) -> Rc<delivery::Delivery> {
+    let log = log::Log::new(dir, "debug").unwrap();
+    Rc::new(delivery::Delivery {
+        icons: icons::Icons::open(dir.join("icons")).unwrap(),
+        allow: vec!["test.app".into()],
+        post,
+        clock,
+        locks: wakelock::Locks::new(Rc::new(FakePower::default()), log.clone()),
+        log,
+        link: Default::default(),
+    })
+}
+pub(super) async fn observed(mut condition: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(3), async {
+        while !condition() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("condition not observed");
+}
+type Peer = WebSocketStream<TcpStream>;
+async fn accept(server: &TcpListener, token: &str) -> Peer {
+    let (sock, _) = server.accept().await.unwrap();
+    accept_hdr_async(sock, |req: &Request, res: Response| {
+        assert_eq!(req.uri().path(), "/ws");
+        assert_eq!(req.headers()["authorization"], format!("Bearer {token}"));
+        Ok(res)
+    })
+    .await
+    .unwrap()
+}
+async fn recv(peer: &mut Peer) -> Value {
+    let frame = timeout(Duration::from_secs(3), peer.next())
+        .await
+        .expect("missing WS frame")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
+}
+async fn send(peer: &mut Peer, v: Value) {
+    peer.send(Message::text(v.to_string())).await.unwrap();
+}
+fn message(seq: u64, payload: Value) -> Value {
+    json!({"t":"msg","seq":seq,"ts":12345,"m":payload})
+}
+#[tokio::test(flavor = "current_thread")]
+async fn websocket_epoch_replay_icons_pong_retry_and_auth_stop() {
+    tokio::task::LocalSet::new()
+        .run_until(timeout(Duration::from_secs(30), replay_scenario()))
+        .await
+        .unwrap();
+}
+async fn replay_scenario() {
+    let dir = Temp::new();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = std::process::id().to_string();
+    let clock = Manual::new();
+    let post = Rc::new(FakePost::default());
+    let delivery = delivery(&dir.0, clock.clone(), post.clone());
+    let st = Rc::new(state::Store::open(&dir.0, 0).unwrap());
+    st.update(|s| {
+        s.epoch = "old".into();
+        s.ack = 99;
+    })
+    .unwrap();
+    let config = Rc::new(state::Config {
+        server: format!("ws://{}/ws", server.local_addr().unwrap()),
+        token: token.clone(),
+        ..Default::default()
+    });
+    let stats = state::Status::new(config.server.clone(), "boottime", Default::default());
+    let (events, rx) = broadcast::channel(32);
+    let engine = conn::Engine {
+        config,
+        clock: clock.clone(),
+        locks: delivery.locks.clone(),
+        monitor: Rc::new(FakeNet),
+        routes: Rc::new(FakeNet),
+        events: rx,
+        delivery: delivery.clone(),
+        store: st.clone(),
+        stats: stats.clone(),
+        log: delivery.log.clone(),
+    };
+    let task = tokio::task::spawn_local(engine.run());
+    let mut peer = accept(&server, &token).await;
+    assert_eq!(
+        recv(&mut peer).await,
+        json!({"t":"hello","v":1,"epoch":"old","ack":99})
+    );
+    send(&mut peer, json!({"t":"hello_ok","epoch":"new"})).await;
+    observed(|| stats.borrow().connected).await;
+    assert_eq!(st.saved.borrow().ack, 0);
+    let icon = b"icon fixture";
+    let sha = format!("{:x}", Sha256::digest(icon));
+    let m =
+        json!({"op":"post","to":"test.app","title":"hello","icon_sha":sha,"small_icon_sha":sha});
+    send(&mut peer, message(1, m.clone())).await;
+    send(&mut peer, message(1, m.clone())).await;
+    send(
+        &mut peer,
+        message(
+            3,
+            json!({"op":"cancel","to":"denied.app","collapse_id":"a"}),
+        ),
+    )
+    .await;
+    assert_eq!(recv(&mut peer).await, json!({"t":"icon","sha":sha}));
+    send(
+        &mut peer,
+        json!({"t":"icon","sha":sha,"png":STANDARD.encode(icon)}),
+    )
+    .await;
+    for ack in [
+        json!({"t":"ack","seq":1}),
+        json!({"t":"ack","seq":1}),
+        json!({"t":"ack","seq":3,"err":"not_allowed"}),
+    ] {
+        assert_eq!(recv(&mut peer).await, ack);
+    }
+    assert_eq!(post.calls.borrow().len(), 1);
+    let request = post.calls.borrow()[0].clone();
+    assert_eq!(
+        fs::read(request["icon_path"].as_str().unwrap()).unwrap(),
+        icon
+    );
+    assert_eq!(request["icon_path"], request["small_icon_path"]);
+    clock.set(180_000);
+    events.send(netmon::Event::Radio(Some(18))).unwrap();
+    events.send(netmon::Event::Radio(Some(15))).unwrap();
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    send(&mut peer, json!({"t":"P"})).await;
+    // An acknowledged message orders the P before the next virtual clock jump.
+    post.results
+        .borrow_mut()
+        .push_back(Err("channel_disabled".into()));
+    send(&mut peer, message(4, m.clone())).await;
+    assert_eq!(
+        recv(&mut peer).await,
+        json!({"t":"ack","seq":4,"err":"channel_disabled"})
+    );
+    clock.set(420_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| stats.borrow().nets["mobile"].successes == 2).await;
+    clock.set(600_000);
+    events.send(netmon::Event::Radio(Some(15))).unwrap();
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| stats.borrow().nets["mobile"].successes == 3).await;
+    clock.set(840_000);
+    events.send(netmon::Event::Radio(Some(15))).unwrap();
+    assert!(timeout(Duration::from_millis(20), peer.next())
+        .await
+        .is_err());
+    clock.set(960_000);
+    events.send(netmon::Event::Radio(Some(15))).unwrap();
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| stats.borrow().nets["mobile"].t == 360).await;
+    drop(peer);
+    observed(|| !stats.borrow().connected).await;
+    clock.set(964_999);
+    assert!(timeout(Duration::from_millis(20), server.accept())
+        .await
+        .is_err());
+    clock.set(965_000);
+    let mut peer = accept(&server, &token).await;
+    assert_eq!(
+        recv(&mut peer).await,
+        json!({"t":"hello","v":1,"epoch":"new","ack":4})
+    );
+    send(&mut peer, json!({"t":"hello_ok","epoch":"new"})).await;
+    send(&mut peer, message(4, m)).await;
+    assert_eq!(recv(&mut peer).await, json!({"t":"ack","seq":4}));
+    assert_eq!(post.calls.borrow().len(), 2);
+    let missing = "0".repeat(64);
+    send(
+        &mut peer,
+        message(5, json!({"to":"test.app","icon_sha":missing})),
+    )
+    .await;
+    assert_eq!(recv(&mut peer).await, json!({"t":"icon","sha":missing}));
+    let ack = timeout(Duration::from_secs(8), peer.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(ack.to_text().unwrap()).unwrap(),
+        json!({"t":"ack","seq":5})
+    );
+    assert!(post
+        .calls
+        .borrow()
+        .last()
+        .unwrap()
+        .get("icon_path")
+        .is_none());
+    clock.set(1_325_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    // Withhold P. A new TCP connection must arrive without advancing the backoff clock.
+    let (mut rejected, _) = server.accept().await.unwrap();
+    assert_eq!(stats.borrow().pong_timeouts, 1);
+    drop(peer);
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut request = [0u8; 2048];
+    assert!(rejected.read(&mut request).await.unwrap() > 0);
+    rejected
+        .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    drop(rejected);
+    observed(|| stats.borrow().auth_failed).await;
+    clock.set(999_999_999);
+    events.send(netmon::Event::Change).unwrap();
+    assert!(timeout(Duration::from_millis(20), server.accept())
+        .await
+        .is_err());
+    let s = stats.borrow();
+    assert_eq!(
+        (
+            s.ping_piggyback,
+            s.ping_backstop,
+            s.ping_probe,
+            s.reconnects,
+            s.msgs_received
+        ),
+        (2, 2, 1, 2, 6)
+    );
+    assert_eq!(s.msgs_failed["not_allowed"], 1);
+    assert_eq!(
+        state::Store::open(&dir.0, clock.now())
+            .unwrap()
+            .saved
+            .borrow()
+            .ack,
+        5
+    );
+    task.abort();
+}
+#[tokio::test(flavor = "current_thread")]
+async fn temporary_failure_has_one_immediate_retry_and_five_alarm_retries() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let dir = Temp::new();
+            let clock = Manual::new();
+            let post = Rc::new(FakePost::default());
+            post.results
+                .borrow_mut()
+                .extend((0..7).map(|_| Err("temporary".into())));
+            let d = delivery(&dir.0, clock.clone(), post.clone());
+            let task = tokio::task::spawn_local(async move {
+                d.run(8, json!({"to":"test.app"}), Rc::default()).await
+            });
+            observed(|| post.calls.borrow().len() == 2).await;
+            for i in 1..=5 {
+                clock.set(i * 60_000 - 1);
+                tokio::task::yield_now().await;
+                assert_eq!(post.calls.borrow().len(), i as usize + 1);
+                clock.set(i * 60_000);
+                observed(|| post.calls.borrow().len() == i as usize + 2).await;
+            }
+            assert_eq!(task.await.unwrap().as_deref(), Some("gave_up"));
+        })
+        .await
+}
+#[test]
+fn protocol_shapes_and_invalid_frames() {
+    use protocol::*;
+    assert_eq!(encode(&Outgoing::Ping), r#"{"t":"p"}"#);
+    assert!(matches!(parse(r#"{"t":"P"}"#), Ok(Incoming::Pong)));
+    assert!(matches!(
+        parse(r#"{"t":"icon","sha":"a","err":"not_found"}"#),
+        Ok(Incoming::Icon {
+            err: Some(_),
+            png: None,
+            ..
+        })
+    ));
+    assert!(parse(r#"{"t":"msg","seq":-1,"ts":0,"m":{}}"#).is_err());
+    assert!(parse(r#"{"t":"unknown"}"#).is_err());
+}
+#[test]
+fn icon_lru_count_bytes_digest_and_filename() {
+    let temp = Temp::new();
+    let icons = icons::Icons::open(temp.0.clone()).unwrap();
+    assert!(icons.get("../etc").is_none());
+    assert!(icons.put(&"0".repeat(64), "YQ==").unwrap().is_none());
+    let mut shas = vec![];
+    for i in 0u16..201 {
+        let bytes = i.to_le_bytes();
+        let sha = format!("{:x}", Sha256::digest(bytes));
+        shas.push(sha.clone());
+        if i == 200 {
+            assert!(icons.get(&shas[0]).is_some());
+        }
+        icons.put(&sha, &STANDARD.encode(bytes)).unwrap();
+    }
+    assert!(icons.get(&shas[0]).is_some());
+    assert!(icons.get(&shas[1]).is_none());
+    for i in 0..161 {
+        let bytes = vec![i as u8; 65536];
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        icons.put(&sha, &STANDARD.encode(&bytes)).unwrap();
+    }
+    let bytes: u64 = fs::read_dir(&temp.0)
+        .unwrap()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .sum();
+    assert!(bytes <= 10 * 1024 * 1024);
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 160);
+}
+#[test]
+fn wakelock_is_reference_counted() {
+    let dir = Temp::new();
+    let power = Rc::new(FakePower::default());
+    let locks = wakelock::Locks::new(power.clone(), log::Log::new(&dir.0, "warn").unwrap());
+    let first = locks.guard();
+    let second = locks.guard();
+    assert_eq!(power.on.get(), 1);
+    drop(first);
+    assert_eq!(power.off.get(), 0);
+    drop(second);
+    assert_eq!(power.off.get(), 1);
+}
+#[test]
+fn persisted_ack_survives_failed_replacement_and_runtime_status_stays_in_memory() {
+    let dir = Temp::new();
+    let store = state::Store::open(&dir.0, 0).unwrap();
+    store
+        .update(|s| {
+            s.epoch = "first".into();
+            s.ack = 12;
+        })
+        .unwrap();
+    fs::create_dir(dir.0.join("state.json.tmp")).unwrap();
+    assert!(store.update(|s| s.ack = 13).is_err());
+    assert_eq!(store.saved.borrow().ack, 12);
+    assert_eq!(
+        state::Store::open(&dir.0, 0).unwrap().saved.borrow().ack,
+        12
+    );
+    assert!(!dir.0.join("status.json").exists());
+}
+#[test]
+fn log_rotates_at_one_mib() {
+    let dir = Temp::new();
+    let log = log::Log::new(&dir.0, "info").unwrap();
+    fs::File::create(dir.0.join("xpushd.log"))
+        .unwrap()
+        .set_len(1024 * 1024)
+        .unwrap();
+    log.write("debug", "suppressed");
+    assert!(!dir.0.join("xpushd.log.1").exists());
+    log.write("warn", "rotation");
+    assert_eq!(
+        fs::metadata(dir.0.join("xpushd.log.1")).unwrap().len(),
+        1024 * 1024
+    );
+    assert!(fs::read_to_string(dir.0.join("xpushd.log"))
+        .unwrap()
+        .ends_with("warn rotation\n"));
+}
+#[test]
+fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
+    let dir = Temp::new();
+    let until = clock::wall() + 300;
+    let n = heartbeat::Network {
+        t: 240,
+        successes: 2,
+        locked_until: until,
+        ..Default::default()
+    };
+    let old = state::Saved {
+        boot_id: "previous-boot".into(),
+        nets: BTreeMap::from([("wifi".into(), n)]),
+        ..Default::default()
+    };
+    let path = dir.0.join("state.json");
+    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let store = state::Store::open(&dir.0, 1000).unwrap();
+    let disk: state::Saved = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_ne!(disk.boot_id, old.boot_id);
+    assert_eq!(disk.nets, store.saved.borrow().nets);
+    let earliest = 1000 + until.saturating_sub(clock::wall()) * 1000;
+    assert!((earliest..=301_000).contains(&disk.nets["wifi"].lock_boot_ms));
+    let status = state::Status::new(String::new(), "boottime", disk.nets);
+    let data = serde_json::to_value(&*status.borrow()).unwrap();
+    for field in [
+        "running",
+        "pid",
+        "version",
+        "started_at",
+        "connected",
+        "connected_since",
+        "auth_failed",
+        "server",
+        "net_key",
+        "iface",
+        "t_current",
+        "nets",
+        "ping_piggyback",
+        "ping_backstop",
+        "ping_probe",
+        "pong_timeouts",
+        "reconnects",
+        "msgs_received",
+        "msgs_failed",
+        "last_msg_at",
+        "notifier_restarts",
+        "uevent_active",
+        "alarm_clock",
+        "last_error",
+    ] {
+        assert!(data.get(field).is_some(), "missing {field}");
+    }
+    assert_eq!(
+        data["nets"]["wifi"],
+        json!({"t":240,"successes":2,"evidence":0,"locked_until":until})
+    );
+}
+#[tokio::test(flavor = "current_thread")]
+async fn real_timerfd_shared_deadline_and_cancellation() {
+    let alarm = clock::Alarm::open().unwrap();
+    let run = async {
+        let start = clock::boot();
+        let mut cancelled = alarm.until(start + 2000);
+        tokio::select! {biased; _=&mut cancelled=>panic!(),_=tokio::task::yield_now()=>{}}
+        drop(cancelled);
+        tokio::join!(
+            alarm.until(start + 10),
+            alarm.until(start + 25),
+            alarm.until(start + 25)
+        );
+        assert!(clock::boot() >= start + 25);
+        let mut spec: libc::itimerspec = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::timerfd_gettime(alarm.raw(), &mut spec) }, 0);
+        assert_eq!(
+            (
+                spec.it_value.tv_sec,
+                spec.it_value.tv_nsec,
+                spec.it_interval.tv_sec,
+                spec.it_interval.tv_nsec
+            ),
+            (0, 0, 0, 0)
+        );
+    };
+    tokio::select! {r=alarm.drive()=>panic!("{r:?}"),result=timeout(Duration::from_secs(2),run)=>result.unwrap()}
+}
+#[tokio::test(flavor = "current_thread")]
+async fn real_rtnetlink_maps_loopback() {
+    use netmon::Identify;
+    let net = netmon::Routes
+        .identify("127.0.0.1".parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(net.iface, "lo");
+    assert_eq!(net.key, "lo");
+    assert!(netmon::Routes
+        .identify("192.0.2.99".parse().unwrap())
+        .await
+        .unwrap()
+        .is_none());
+}
