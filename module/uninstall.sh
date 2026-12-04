@@ -1,4 +1,11 @@
 #!/system/bin/sh
+# KernelSU runs module scripts with its busybox ash. Under mksh (/system/bin/sh) fds opened with
+# `exec 9>` are close-on-exec, which breaks flock; re-exec with a busybox shell when started elsewhere.
+if [ -z "${XPUSH_ASH:-}" ]; then
+    for bb in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+        if [ -x "$bb" ]; then XPUSH_ASH=1 exec "$bb" sh "$0" "$@"; fi
+    done
+fi
 . "${0%/*}/service-lib.sh"
 [ -d "$DATA" ] || exit 0
 umask 077
