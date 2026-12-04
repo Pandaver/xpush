@@ -143,7 +143,7 @@ final class Dispatcher {
         if (current.getImportance() == NotificationManager.IMPORTANCE_NONE)
             throw new Failure("channel_disabled", "Channel is disabled");
         Notification n = presentation.build(target.context, r, id,
-                r.smallIcon.isEmpty() ? autoIcon.get(target.context, r.pkg, target.version) : null);
+                r.smallIcon.isEmpty() ? autoIcon.get(target.context, r.pkg, target.version, service) : null);
         Hidden.call(Hidden.method(manager, "enqueueNotificationWithTag", S, S, S, I, Notification.class, I),
                 service, r.pkg, "android", r.tag, r.id, n, r.user);
     }

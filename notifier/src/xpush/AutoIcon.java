@@ -15,24 +15,32 @@ import java.util.Map;
 /**
  * Derives a monochrome status-bar icon for a target package from its launcher icon, because the
  * status bar only uses the small icon's alpha channel (a full launcher icon renders as a square).
- * Order: MiPush/FCM conventional small icon of the app itself, then adaptive monochrome layer,
+ * Order: MiPush/FCM conventional small icon, the icon the app used in its own notifications, adaptive monochrome layer,
  * adaptive foreground silhouette, background-colour segmentation.
  * Results are cached in memory and on disk per package version. Never draws text (no Typeface).
  */
 final class AutoIcon {
     private static final int SIZE = 96;
     private static final File DIR = new File("/data/adb/xpush/icons/auto");
+    private static final File LEARNED = new File("/data/adb/xpush/icons/learned");
+    private static final long RELEARN_MS = 60 * 60 * 1000L;
+    /** Final answers (app-provided icons). */
     private final Map<String, Icon> cache = new HashMap<>();
+    /** Derived fallbacks, re-checked against the app's own notifications at most hourly. */
+    private final Map<String, Icon> derived = new HashMap<>();
+    private final Map<String, Long> lastLearn = new HashMap<>();
 
-    /** Returns null when no usable silhouette can be derived. */
-    Icon get(Context target, String pkg, long version) {
+    /** Returns null when no usable icon can be found or derived. */
+    Icon get(Context target, String pkg, long version, Object inm) {
         String key = pkg + "@" + version;
         if (cache.containsKey(key)) return cache.get(key);
         Icon icon = conventional(target, pkg);
+        if (icon == null) icon = learned(target, pkg, key, inm);
         if (icon != null) {
             cache.put(key, icon);
             return icon;
         }
+        if (derived.containsKey(key)) return derived.get(key);
         File file = new File(DIR, key + ".png");
         try {
             Bitmap mask = file.isFile() ? BitmapFactory.decodeFile(file.getPath()) : null;
@@ -44,8 +52,91 @@ final class AutoIcon {
         } catch (RuntimeException | LinkageError e) {
             System.err.println("AutoIcon failed for " + pkg + ": " + e);
         }
-        cache.put(key, icon);
+        derived.put(key, icon);
         return icon;
+    }
+
+    /**
+     * The small icon the app itself used most often in its own notifications (active ones, plus the
+     * system notification history when enabled). Our own posts use channels named xpush_* and are
+     * skipped. A learned resource id is valid for one app version and is persisted, because the
+     * platform history only keeps about a day.
+     */
+    private Icon learned(Context ctx, String pkg, String key, Object inm) {
+        File file = new File(LEARNED, key);
+        int id = 0;
+        try {
+            if (file.isFile()) id = Integer.parseInt(new String(java.nio.file.Files.readAllBytes(file.toPath())).trim());
+        } catch (Exception ignored) {
+            id = 0;
+        }
+        long now = System.currentTimeMillis();
+        if (id == 0 && inm != null && now - lastLearn.getOrDefault(pkg, 0L) >= RELEARN_MS) {
+            lastLearn.put(pkg, now);
+            id = scan(pkg, inm);
+            if (id != 0) saveLearned(pkg, file, id);
+        }
+        if (id == 0) return null;
+        try {
+            if (ctx.getResources().getDrawable(id, null) == null) return null;
+        } catch (Exception e) {
+            return null;
+        }
+        return Icon.createWithResource(pkg, id);
+    }
+
+    private static int scan(String pkg, Object inm) {
+        Map<Integer, Integer> votes = new HashMap<>();
+        try {
+            Object active = invoke(inm, "getActiveNotificationsWithAttribution", "android", null);
+            if (active instanceof android.service.notification.StatusBarNotification[]) {
+                for (android.service.notification.StatusBarNotification s : (android.service.notification.StatusBarNotification[]) active) {
+                    if (!pkg.equals(s.getPackageName()) || "android".equals(s.getOpPkg())) continue;
+                    String ch = s.getNotification().getChannelId();
+                    if (ch != null && ch.startsWith("xpush_")) continue;
+                    vote(votes, pkg, s.getNotification().getSmallIcon());
+                }
+            }
+            Object history = invoke(inm, "getNotificationHistory", "android", null);
+            if (history != null) {
+                java.lang.reflect.Method hasNext = history.getClass().getMethod("hasNextNotification");
+                java.lang.reflect.Method next = history.getClass().getMethod("getNextNotification");
+                while ((boolean) hasNext.invoke(history)) {
+                    Object n = next.invoke(history);
+                    if (!pkg.equals(n.getClass().getMethod("getPackage").invoke(n))) continue;
+                    Object ch = n.getClass().getMethod("getChannelId").invoke(n);
+                    if (ch instanceof String && ((String) ch).startsWith("xpush_")) continue;
+                    vote(votes, pkg, (Icon) n.getClass().getMethod("getIcon").invoke(n));
+                }
+            }
+        } catch (Exception | LinkageError e) {
+            System.err.println("AutoIcon learn failed for " + pkg + ": " + e);
+        }
+        int best = 0, count = 0;
+        for (Map.Entry<Integer, Integer> e : votes.entrySet()) if (e.getValue() > count) { count = e.getValue(); best = e.getKey(); }
+        return best;
+    }
+
+    private static void vote(Map<Integer, Integer> votes, String pkg, Icon icon) {
+        if (icon != null && icon.getType() == Icon.TYPE_RESOURCE && pkg.equals(icon.getResPackage()) && icon.getResId() != 0)
+            votes.merge(icon.getResId(), 1, Integer::sum);
+    }
+
+    private static Object invoke(Object target, String name, Object... args) throws Exception {
+        for (java.lang.reflect.Method m : target.getClass().getMethods())
+            if (m.getName().equals(name) && m.getParameterTypes().length == args.length) return Hidden.call(m, target, args);
+        return null;
+    }
+
+    private static void saveLearned(String pkg, File file, int id) {
+        try {
+            if (!LEARNED.isDirectory() && !LEARNED.mkdirs()) return;
+            File[] old = LEARNED.listFiles((dir, name) -> name.startsWith(pkg + "@"));
+            if (old != null) for (File f : old) f.delete();
+            java.nio.file.Files.write(file.toPath(), Integer.toString(id).getBytes());
+        } catch (Exception e) {
+            System.err.println("AutoIcon learned write failed: " + e);
+        }
     }
 
     /**
