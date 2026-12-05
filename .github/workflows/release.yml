@@ -30,6 +30,12 @@ jobs:
           fail_on_unmatched_files: true
       - name: Include the release module in the image
         run: install -Dm644 "dist/xpush-$GITHUB_REF_NAME.zip" server/bundle/module.zip
+      # server/Dockerfile also serves the classic builder, which cannot pick the build platform.
+      # Here the Go stage runs natively and cross-compiles instead of compiling under QEMU.
+      - name: Cross-compile the server on the runner
+        run: |
+          sed 's|^FROM golang:|FROM --platform=$BUILDPLATFORM golang:|' server/Dockerfile > server/Dockerfile.release
+          grep -q '^FROM --platform=\$BUILDPLATFORM golang:' server/Dockerfile.release
       - uses: docker/setup-qemu-action@v3.6.0
         with:
           platforms: arm64
@@ -43,6 +49,7 @@ jobs:
         uses: docker/build-push-action@v6.18.0
         with:
           context: ./server
+          file: ./server/Dockerfile.release
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
@@ -58,5 +65,5 @@ jobs:
           image="${{ steps.release.outputs.image }}:${{ steps.release.outputs.version }}"
           for platform in linux/amd64 linux/arm64; do
             docker run --rm --platform "$platform" --user 65532:65532 --entrypoint sh "$image" \
-              -c 'test -r /usr/local/share/xpush/module.zip && test -s /usr/local/share/xpush/module.zip'
+              -c 'test -r /usr/local/share/xpush/module.zip && test -s /usr/local/share/xpush/module.zip && /usr/local/bin/xpush-server -h >/dev/null 2>&1'
           done
