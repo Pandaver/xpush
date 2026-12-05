@@ -30,7 +30,7 @@ import (
 	"xpush/server/internal/store"
 )
 
-const Version = "0.7.0"
+const Version = "0.8.0"
 const SetupWindow = 30 * time.Minute
 
 type adminPassword struct {
