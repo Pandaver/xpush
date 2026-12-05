@@ -112,13 +112,17 @@ func (a *AdminTx) SetPassword(encoded string, setup bool, session *AdminSession)
 	return session.insert(ctx, tx)
 }
 
-func (s *Store) ResetAdminPassword(ctx context.Context) error {
-	return s.AdminTransaction(ctx, func(a *AdminTx) error { return a.ResetPassword() })
-}
-
-func (a *AdminTx) ResetPassword() error {
-	_, err := a.tx.ExecContext(a.ctx, `DELETE FROM meta WHERE key='admin_password_hash'; DELETE FROM admin_sessions`)
-	return err
+func (s *Store) ResetAdminPassword(ctx context.Context) (hasFactors bool, err error) {
+	err = s.AdminTransaction(ctx, func(a *AdminTx) error {
+		// Take the write lock before reading status so SQLite can honor busy_timeout.
+		if _, err := a.tx.ExecContext(ctx, `DELETE FROM meta WHERE key='admin_password_hash'; DELETE FROM admin_sessions`); err != nil {
+			return err
+		}
+		enabled, keys, err := a.FactorStatus()
+		hasFactors = enabled || keys > 0
+		return err
+	})
+	return
 }
 
 func (s *Store) Session(ctx context.Context, hash, tag string, now time.Time) (bool, error) {

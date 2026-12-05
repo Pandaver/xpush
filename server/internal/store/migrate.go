@@ -26,11 +26,11 @@ func (s *Store) migrate() error {
 		if version > 3 {
 			return fmt.Errorf("unsupported database version %d", version)
 		}
-		if _, err := tx.Exec(schema); err != nil {
-			return err
-		}
 		if version == 3 {
 			return nil
+		}
+		if _, err := tx.Exec(schema); err != nil {
+			return err
 		}
 		if version < 2 {
 			if err := migrateCredentials(tx); err != nil {
@@ -38,7 +38,7 @@ func (s *Store) migrate() error {
 			}
 		}
 		_, err := tx.Exec(`CREATE TABLE admin_recovery_codes(hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
-CREATE TABLE admin_passkeys(id INTEGER PRIMARY KEY, credential_id BLOB NOT NULL UNIQUE, rp_id TEXT NOT NULL,
+CREATE TABLE admin_passkeys(id INTEGER PRIMARY KEY AUTOINCREMENT, credential_id BLOB NOT NULL UNIQUE, rp_id TEXT NOT NULL,
  public_key BLOB NOT NULL, algorithm INTEGER NOT NULL, sign_count INTEGER NOT NULL, backup_eligible INTEGER NOT NULL,
  transports TEXT NOT NULL DEFAULT '[]', name TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER);
 ALTER TABLE admin_sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'password';

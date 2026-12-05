@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"xpush/server/internal/config"
 	"xpush/server/internal/store"
 )
 
@@ -168,6 +170,7 @@ func TestFactorLimitsAndInput(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		login("invalid", 401, 10+i)
 	}
+	a.app.password.matches = func(string) bool { t.Fatal("password KDF called during global code lock"); return false }
 	w := login(result.codes[1], 429, 40)
 	if w.Header().Get("Retry-After") == "" || strings.Count(a.logs.String(), "admin_totp_locked") != 1 {
 		t.Fatal("global code lock")
@@ -187,7 +190,7 @@ func TestFactorSensitiveChangesAndSetup(t *testing.T) {
 		t.Fatal("replacement codes")
 	}
 	a.call(t, "POST", adminBase+"login", identityBody(a.password, result.codes[1]), 401)
-	if err := a.app.db.ResetAdminPassword(t.Context()); err != nil {
+	if _, err := a.app.db.ResetAdminPassword(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	restarted, err := New(a.app.db, a.app.cfg, a.app.log)
@@ -265,5 +268,49 @@ func TestLoginAudit(t *testing.T) {
 		if got.Method != want.method || got.Reason != want.reason || got.OK != (want.reason == "") || got.IP == "" {
 			t.Fatal("audit entry", i, got)
 		}
+	}
+}
+
+func TestPasswordVerificationReleasesDatabaseAndRechecksSession(t *testing.T) {
+	a := newAdmin(t)
+	a.signIn(t)
+	e := enroll(t, a)
+	original := a.app.password.matches
+	a.app.password.matches = func(password string) bool {
+		// A revocation on the same single-connection pool must finish during verification.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := a.app.db.EndSession(ctx, config.Digest(a.cookie.Value)); err != nil {
+			t.Fatalf("database unavailable during password verification: %v", err)
+		}
+		return original(password)
+	}
+	w := a.call(t, "POST", adminBase+"totp/disable", identityBody(a.password, e.codes[0]), 401)
+	errorCode(t, w.Body.Bytes(), "unauthorized")
+	a.app.password.matches = original
+	w = a.call(t, "POST", adminBase+"login", identityBody(a.password, e.codes[0]), 200)
+	if left := decode[map[string]int](t, w.Body.Bytes())["recovery_codes_left"]; left != 9 {
+		t.Fatal("revoked session changed recovery codes", left)
+	}
+}
+
+func TestPasswordLoginReadsFactorStateAfterVerification(t *testing.T) {
+	a := newAdmin(t)
+	original := a.app.password.matches
+	a.app.password.matches = func(password string) bool {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		err := a.app.db.AdminTransaction(ctx, func(tx *store.AdminTx) error {
+			return tx.EnableTOTP(base32Secret.EncodeToString([]byte(token())[:20]), 0, nil, "", time.Now().UnixMilli())
+		})
+		if err != nil {
+			t.Fatalf("database unavailable during password verification: %v", err)
+		}
+		return original(password)
+	}
+	w := a.call(t, "POST", adminBase+"login", identityBody(a.password, ""), 401)
+	errorCode(t, w.Body.Bytes(), "code_required")
+	if len(w.Result().Cookies()) != 0 {
+		t.Fatal("issued session after factor state changed")
 	}
 }

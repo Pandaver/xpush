@@ -177,6 +177,10 @@ func (a *AdminTx) FactorStatus() (enabled bool, keys int, err error) {
 
 func (s *Store) ResetAdmin2FA(ctx context.Context) (enabled bool, keys int, err error) {
 	err = s.AdminTransaction(ctx, func(a *AdminTx) error {
+		// Revoke sessions first to acquire the writer lock before reading factor state.
+		if _, err := a.tx.ExecContext(ctx, "DELETE FROM admin_sessions"); err != nil {
+			return err
+		}
 		var err error
 		enabled, keys, err = a.FactorStatus()
 		if err != nil {
@@ -185,7 +189,7 @@ func (s *Store) ResetAdmin2FA(ctx context.Context) (enabled bool, keys int, err 
 		if err = a.DisableTOTP(); err != nil {
 			return err
 		}
-		_, err = a.tx.ExecContext(ctx, "DELETE FROM admin_passkeys; DELETE FROM admin_sessions")
+		_, err = a.tx.ExecContext(ctx, "DELETE FROM admin_passkeys")
 		return err
 	})
 	return

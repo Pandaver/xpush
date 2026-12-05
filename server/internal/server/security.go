@@ -237,6 +237,8 @@ type securityCall struct {
 	cookie, event   string
 	logFields       []any
 	nextPassword    *adminPassword
+	encodedPassword string
+	enrollmentKey   []byte
 	clearAttempts   bool
 	usedChallenge   string
 	challengeExpiry int64
@@ -254,35 +256,7 @@ func (s *Server) securityAPI(w http.ResponseWriter, r *http.Request, rt adminRou
 	s.login.mu.Lock()
 	defer s.login.mu.Unlock()
 	c := securityCall{Server: s, r: r, req: req, ip: s.clientIP(r), method: "password", status: 204}
-	err := s.db.AdminTransaction(r.Context(), func(tx *store.AdminTx) error {
-		c.AdminTx = tx
-		var session store.SessionInfo
-		if rt.endpoint != "login" {
-			var err error
-			session, err = tx.Session(cookieHash(r), s.password.tag, time.Now())
-			if errors.Is(err, sql.ErrNoRows) {
-				return denied(401, "unauthorized")
-			}
-			if err != nil {
-				return err
-			}
-		}
-		switch rt.endpoint {
-		case "security":
-			return c.securityInfo(session)
-		case "login":
-			if req.assertion != nil {
-				return c.passkeyLogin()
-			}
-			return c.passwordLogin()
-		case "password":
-			return c.changePassword()
-		case "passkeys/options", "passkeys", "passkey":
-			return c.passkeyOperation(rt)
-		default:
-			return c.totpOperation(rt.endpoint)
-		}
-	})
+	err := c.run(rt)
 	if audit, ok := w.(*loginAudit); ok {
 		audit.method = c.method
 	}
@@ -300,7 +274,7 @@ func (s *Server) securityAPI(w http.ResponseWriter, r *http.Request, rt adminRou
 		return
 	}
 	if c.usedChallenge != "" {
-		s.challenges.consume(c.usedChallenge, c.challengeExpiry, time.Now().UnixMilli())
+		s.challenges.consume(c.usedChallenge, c.challengeExpiry, s.challengeTime())
 	}
 	if c.clearAttempts {
 		delete(s.login.byIP, c.ip)
@@ -320,6 +294,104 @@ func (s *Server) securityAPI(w http.ResponseWriter, r *http.Request, rt adminRou
 	} else {
 		w.WriteHeader(c.status)
 	}
+}
+
+// The caller holds login.mu throughout. Cross-process resets can still change
+// the database while the KDF runs, so the write transaction checks access again.
+func (c *securityCall) run(rt adminRoute) error {
+	ctx := c.r.Context()
+	if c.req.Password.present {
+		if rt.endpoint != "login" {
+			if err := c.db.AdminTransaction(ctx, func(tx *store.AdminTx) error {
+				_, err := c.checkAccess(tx, rt.endpoint)
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+		if rt.endpoint == "totp" {
+			key, err := c.enrollmentSecret()
+			if err != nil {
+				return err
+			}
+			c.enrollmentKey = key
+		}
+		if err := c.checkPassword(); err != nil {
+			return err
+		}
+		if rt.endpoint == "password" {
+			next, encoded, err := newPassword(c.req.newPassword)
+			if err != nil {
+				return denied(500, "password_hash_failed")
+			}
+			c.nextPassword = &next
+			c.encodedPassword = encoded
+		}
+	}
+	return c.db.AdminTransaction(ctx, func(tx *store.AdminTx) error {
+		session, err := c.checkAccess(tx, rt.endpoint)
+		if err != nil {
+			return err
+		}
+		c.AdminTx = tx
+		switch rt.endpoint {
+		case "security":
+			return c.securityInfo(session)
+		case "login":
+			if c.req.assertion != nil {
+				return c.passkeyLogin()
+			}
+			return c.passwordLogin()
+		case "password":
+			return c.changePassword()
+		case "passkeys/options", "passkeys", "passkey":
+			return c.passkeyOperation(rt)
+		default:
+			return c.totpOperation(rt.endpoint)
+		}
+	})
+}
+
+func (c *securityCall) checkAccess(tx *store.AdminTx, endpoint string) (store.SessionInfo, error) {
+	var session store.SessionInfo
+	if endpoint == "login" {
+		return session, nil
+	}
+	session, err := tx.Session(cookieHash(c.r), c.password.tag, time.Now())
+	if errors.Is(err, sql.ErrNoRows) {
+		return session, denied(401, "unauthorized")
+	}
+	if err != nil {
+		return session, err
+	}
+	switch endpoint {
+	case "passkeys/options":
+		if rpID(c.r.Host) == "" {
+			return session, denied(400, "passkey_needs_domain")
+		}
+	case "totp", "totp/secret", "totp/disable", "totp/recovery-codes":
+	default:
+		return session, nil
+	}
+	enabled, keys, err := tx.FactorStatus()
+	if err != nil {
+		return session, err
+	}
+	switch endpoint {
+	case "passkeys/options":
+		if keys >= maxPasskeys {
+			return session, denied(409, "too_many_passkeys")
+		}
+	case "totp", "totp/secret":
+		if enabled {
+			return session, denied(409, "totp_enabled")
+		}
+	default:
+		if !enabled {
+			return session, denied(409, "totp_disabled")
+		}
+	}
+	return session, nil
 }
 
 func (c *securityCall) securityInfo(session store.SessionInfo) error {
@@ -345,7 +417,7 @@ func (c *securityCall) securityInfo(session store.SessionInfo) error {
 }
 
 func (c *securityCall) passwordLogin() error {
-	if err := c.authenticate(); err != nil {
+	if err := c.verifySecondFactor(); err != nil {
 		return err
 	}
 	value, session := c.newAdminSession(c.r, c.password.tag)
@@ -366,19 +438,14 @@ func (c *securityCall) passwordLogin() error {
 }
 
 func (c *securityCall) changePassword() error {
-	if err := c.authenticate(); err != nil {
+	if err := c.verifySecondFactor(); err != nil {
 		return err
 	}
-	next, encoded, err := newPassword(c.req.newPassword)
-	if err != nil {
-		return denied(500, "password_hash_failed")
-	}
-	value, session := c.newAdminSession(c.r, next.tag)
-	if err := c.SetPassword(encoded, false, &session); err != nil {
+	value, session := c.newAdminSession(c.r, c.nextPassword.tag)
+	if err := c.SetPassword(c.encodedPassword, false, &session); err != nil {
 		return err
 	}
 	c.cookie = value
-	c.nextPassword = &next
 	c.event = "admin_password_changed"
 	return nil
 }
@@ -396,18 +463,22 @@ func (c *securityCall) checkPassword() error {
 	if err := c.checkLimits(now); err != nil {
 		return err
 	}
+	if code := normalizeCode(c.req.Code.value); code != "" {
+		c.login.badCodes = recentTimes(c.login.badCodes, now.Add(-ipWindow))
+		if len(c.login.badCodes) >= 10 {
+			c.method = codeMethod(code)
+			return locked(c.login.badCodes[0].Add(ipWindow).Sub(now))
+		}
+	}
 	password := c.req.Password.value
-	if password == "" || !c.password.hash.Matches(password) {
+	if password == "" || !c.password.matches(password) {
 		c.login.fail(c.ip, time.Now(), c.log)
 		return denied(401, "bad_password")
 	}
 	return nil
 }
 
-func (c *securityCall) authenticate() error {
-	if err := c.checkPassword(); err != nil {
-		return err
-	}
+func (c *securityCall) verifySecondFactor() error {
 	state, err := c.TOTP()
 	if err != nil {
 		return err
@@ -422,10 +493,6 @@ func (c *securityCall) authenticate() error {
 	if code == "" {
 		c.login.missing.fail(c.ip, now, c.log)
 		return denied(401, "code_required")
-	}
-	c.login.badCodes = recentTimes(c.login.badCodes, now.Add(-ipWindow))
-	if len(c.login.badCodes) >= 10 {
-		return locked(c.login.badCodes[0].Add(ipWindow).Sub(now))
 	}
 	switch {
 	case c.method == "recovery_code":
@@ -456,30 +523,20 @@ func (c *securityCall) authenticate() error {
 }
 
 func (c *securityCall) totpOperation(endpoint string) error {
-	state, err := c.TOTP()
-	if err != nil {
-		return err
+	if endpoint == "totp/secret" {
+		var key [20]byte
+		rand.Read(key[:])
+		secret := base32Secret.EncodeToString(key[:])
+		query := url.Values{"secret": {secret}, "issuer": {"XPush"}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}
+		label := url.PathEscape("XPush:" + hostname(c.r.Host))
+		c.status = 200
+		c.body = map[string]string{"secret": secret, "uri": "otpauth://totp/" + strings.ReplaceAll(label, ":", "%3A") + "?" + query.Encode()}
+		return nil
 	}
-	if endpoint == "totp" || endpoint == "totp/secret" {
-		if state.Secret != nil {
-			return denied(409, "totp_enabled")
-		}
-		if endpoint == "totp/secret" {
-			var key [20]byte
-			rand.Read(key[:])
-			secret := base32Secret.EncodeToString(key[:])
-			query := url.Values{"secret": {secret}, "issuer": {"XPush"}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}
-			label := url.PathEscape("XPush:" + hostname(c.r.Host))
-			c.status = 200
-			c.body = map[string]string{"secret": secret, "uri": "otpauth://totp/" + strings.ReplaceAll(label, ":", "%3A") + "?" + query.Encode()}
-			return nil
-		}
+	if endpoint == "totp" {
 		return c.enableTOTP()
 	}
-	if state.Secret == nil {
-		return denied(409, "totp_disabled")
-	}
-	if err := c.authenticate(); err != nil {
+	if err := c.verifySecondFactor(); err != nil {
 		return err
 	}
 	if endpoint == "totp/disable" {
@@ -496,23 +553,24 @@ func (c *securityCall) totpOperation(endpoint string) error {
 	return c.ReplaceCodes(hashes, time.Now().UnixMilli())
 }
 
-func (c *securityCall) enableTOTP() error {
+func (c *securityCall) enrollmentSecret() ([]byte, error) {
 	if len(c.req.secret) != 32 || strings.Trim(c.req.secret, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz234567") != "" {
-		return denied(400, "invalid_secret")
+		return nil, denied(400, "invalid_secret")
 	}
 	secret := strings.ToUpper(c.req.secret)
 	key, err := base32Secret.DecodeString(secret)
 	if err != nil {
-		return denied(400, "invalid_secret")
+		return nil, denied(400, "invalid_secret")
 	}
 	code := normalizeCode(c.req.Code.value)
 	if !digits(code) {
-		return denied(400, "bad_code")
+		return nil, denied(400, "bad_code")
 	}
-	if err := c.checkPassword(); err != nil {
-		return err
-	}
-	step, ok := matchStep(key, code, nil, time.Now())
+	return key, nil
+}
+
+func (c *securityCall) enableTOTP() error {
+	step, ok := matchStep(c.enrollmentKey, normalizeCode(c.req.Code.value), nil, time.Now())
 	if !ok {
 		return denied(400, "bad_code")
 	}
@@ -520,7 +578,7 @@ func (c *securityCall) enableTOTP() error {
 	if err != nil {
 		return err
 	}
-	if err = c.EnableTOTP(secret, step, hashes, cookieHash(c.r), time.Now().UnixMilli()); err != nil {
+	if err = c.EnableTOTP(base32Secret.EncodeToString(c.enrollmentKey), step, hashes, cookieHash(c.r), time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	c.clearAttempts = true

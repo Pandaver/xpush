@@ -83,15 +83,8 @@ func resetAdminPassword(path string, out io.Writer) error {
 		return err
 	}
 	defer db.Close()
-	var factors bool
-	if err := db.AdminTransaction(context.Background(), func(tx *store.AdminTx) error {
-		enabled, keys, err := tx.FactorStatus()
-		if err != nil {
-			return err
-		}
-		factors = enabled || keys > 0
-		return tx.ResetPassword()
-	}); err != nil {
+	factors, err := db.ResetAdminPassword(context.Background())
+	if err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "已清除后台密码。重启服务后 30 分钟内打开 /admin/ 重新设置。")

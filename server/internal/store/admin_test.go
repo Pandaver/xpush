@@ -225,7 +225,7 @@ func TestPasswordAndSessionCommitTogether(t *testing.T) {
 	if ok, err := s.Session(ctx, session.Hash, session.Tag, time.Now()); err != nil || !ok {
 		t.Fatal("failed change did not restore session", err)
 	}
-	if err := s.ResetAdminPassword(ctx); err != nil {
+	if _, err := s.ResetAdminPassword(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetAdminPassword(ctx, "initial", true, session); err == nil {
@@ -309,5 +309,80 @@ func TestRecoveryConsumptionRollsBackWithSession(t *testing.T) {
 	err = s.AdminTransaction(ctx, func(tx *AdminTx) error { return tx.ConsumeCode(code) })
 	if err != nil {
 		t.Fatal("failed login spent the recovery code", err)
+	}
+}
+
+func TestPasskeyIDAfterDelete(t *testing.T) {
+	s := openStore(t, ":memory:")
+	var oldID, newID int64
+	err := s.AdminTransaction(t.Context(), func(tx *AdminTx) error {
+		key := Passkey{CredentialID: []byte{1}, PublicKey: []byte{2}}
+		if err := tx.AddPasskey(&key); err != nil {
+			return err
+		}
+		oldID = key.ID
+		if err := tx.DeletePasskey(oldID); err != nil {
+			return err
+		}
+		key.CredentialID = []byte{3}
+		if err := tx.AddPasskey(&key); err != nil {
+			return err
+		}
+		newID = key.ID
+		return nil
+	})
+	if err != nil || newID <= oldID {
+		t.Fatal("passkey IDs after replacement", oldID, newID, err)
+	}
+}
+
+func TestAdminResetsWaitForWriter(t *testing.T) {
+	for _, password := range []bool{true, false} {
+		name := "reset-admin-2fa"
+		if password {
+			name = "reset-admin-password"
+		}
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "xpush.db")
+			owner := openStore(t, path)
+			// Open both handles first so startup writes cannot mask a deferred transaction upgrade.
+			reset := openStore(t, path)
+			lock, err := owner.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Rollback()
+			if _, err := lock.Exec("INSERT INTO meta VALUES('admin_totp_secret',?)", NewSecret()); err != nil {
+				t.Fatal(err)
+			}
+			started := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				close(started)
+				var enabled bool
+				var err error
+				if password {
+					enabled, err = reset.ResetAdminPassword(t.Context())
+				} else {
+					enabled, _, err = reset.ResetAdmin2FA(t.Context())
+				}
+				if err == nil && !enabled {
+					err = errors.New("reset did not observe the committed factor")
+				}
+				done <- err
+			}()
+			<-started
+			select {
+			case err := <-done:
+				t.Fatalf("reset finished while writer still held lock: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if err := lock.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal("reset after lock release", err)
+			}
+		})
 	}
 }

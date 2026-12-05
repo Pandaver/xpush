@@ -203,7 +203,7 @@ func TestPasskeyValidation(t *testing.T) {
 	k := testCredential(t, -7)
 	opt := regOptions(t, a, host)
 	optionsChallenge := func() string {
-		return a.app.challenges.issue(registrationChallenge, host, config.Digest(a.cookie.Value), time.Now())
+		return a.app.challenges.issue(registrationChallenge, host, config.Digest(a.cookie.Value), a.app.challengeTime())
 	}
 	for _, tc := range []struct {
 		name   string
@@ -240,8 +240,8 @@ func TestPasskeyValidation(t *testing.T) {
 	for _, tc := range []struct {
 		kind     byte
 		rp, bind string
-		now      time.Time
-	}{{loginChallenge, host, "", time.Now()}, {registrationChallenge, host, "other session", time.Now()}, {registrationChallenge, "other.example", config.Digest(a.cookie.Value), time.Now()}, {registrationChallenge, host, config.Digest(a.cookie.Value), time.Now().Add(-challengeLifetime)}} {
+		now      time.Duration
+	}{{loginChallenge, host, "", 0}, {registrationChallenge, host, "other session", 0}, {registrationChallenge, "other.example", config.Digest(a.cookie.Value), 0}, {registrationChallenge, host, config.Digest(a.cookie.Value), -challengeLifetime}} {
 		challenge := a.app.challenges.issue(tc.kind, tc.rp, tc.bind, tc.now)
 		errorCode(t, a.call(t, "POST", adminBase+"passkeys", regBody(t, k.registration(t, challenge, host)), 400).Body.Bytes(), "bad_challenge")
 	}
@@ -365,4 +365,34 @@ func TestPasskeyConcurrencyAndCapacity(t *testing.T) {
 	challenge := getChallenge(t, &b, host)
 	body = assertBody(t, k.assertion(t, testClientData(t, challenge, host, "webauthn.get"), testAuthData(host, 0x0d, 0, nil), opt.User.ID))
 	raceRequests(t, &b, "login", [2]string{body, body}, [2]int{204, 400})
+}
+
+func TestChallengeExpiryAndReplayCleanup(t *testing.T) {
+	a := newAdmin(t)
+	const rp = "push.example"
+	before := a.app.challengeTime()
+	challenge := getChallenge(t, a, rp)
+	now := a.app.challengeTime()
+	challenges := &a.app.challenges
+	expiry, ok := challenges.validate(challenge, loginChallenge, rp, "", now)
+	if !ok || expiry < (before+challengeLifetime).Milliseconds() || expiry > (now+challengeLifetime).Milliseconds() {
+		t.Fatal("expiry is outside the process-relative validity window")
+	}
+	deadline := time.Duration(expiry) * time.Millisecond
+	challenges.consume(challenge, expiry, now)
+	if _, ok := challenges.validate(challenge, loginChallenge, rp, "", deadline-time.Millisecond); ok {
+		t.Fatal("replay accepted before cleanup")
+	}
+	next := challenges.issue(loginChallenge, rp, "", deadline)
+	nextExpiry, ok := challenges.validate(next, loginChallenge, rp, "", deadline)
+	if !ok {
+		t.Fatal("new challenge rejected")
+	}
+	challenges.consume(next, nextExpiry, deadline)
+	if _, ok := challenges.used[challenge]; ok {
+		t.Fatal("expired replay entry retained")
+	}
+	if _, ok := challenges.validate(challenge, loginChallenge, rp, "", deadline); ok {
+		t.Fatal("expired challenge accepted after cleanup")
+	}
 }

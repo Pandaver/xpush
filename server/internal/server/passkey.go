@@ -78,29 +78,32 @@ func (s *challengeStore) tag(prefix []byte, rp, binding string) []byte {
 	return mac.Sum(nil)[:16]
 }
 
-func (s *challengeStore) issue(kind byte, rp, binding string, now time.Time) string {
+// Challenge timestamps are milliseconds since startup in the monotonic clock domain.
+func (s *Server) challengeTime() time.Duration { return time.Since(s.started) }
+
+func (s *challengeStore) issue(kind byte, rp, binding string, now time.Duration) string {
 	data := make([]byte, 25, 41)
 	data[0] = kind
-	binary.BigEndian.PutUint64(data[1:9], uint64(now.Add(challengeLifetime).UnixMilli()))
+	binary.BigEndian.PutUint64(data[1:9], uint64((now + challengeLifetime).Milliseconds()))
 	rand.Read(data[9:])
 	return rawURL.EncodeToString(append(data, s.tag(data, rp, binding)...))
 }
 
-func (s *challengeStore) validate(challenge string, kind byte, rp, binding string, now int64) (int64, bool) {
+func (s *challengeStore) validate(challenge string, kind byte, rp, binding string, now time.Duration) (int64, bool) {
 	data, err := rawURL.DecodeString(challenge)
 	if err != nil || len(data) != 41 || rawURL.EncodeToString(data) != challenge || data[0] != kind {
 		return 0, false
 	}
 	expiry := int64(binary.BigEndian.Uint64(data[1:9]))
-	if _, used := s.used[challenge]; used || expiry <= now || !hmac.Equal(data[25:], s.tag(data[:25], rp, binding)) {
+	if _, used := s.used[challenge]; used || expiry <= now.Milliseconds() || !hmac.Equal(data[25:], s.tag(data[:25], rp, binding)) {
 		return 0, false
 	}
 	return expiry, true
 }
 
-func (s *challengeStore) consume(challenge string, expiry, now int64) {
+func (s *challengeStore) consume(challenge string, expiry int64, now time.Duration) {
 	for used, until := range s.used {
-		if until <= now {
+		if until <= now.Milliseconds() {
 			delete(s.used, used)
 		}
 	}
@@ -113,7 +116,7 @@ func (s *Server) loginOptions(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "passkey_needs_domain")
 		return
 	}
-	reply(w, 200, map[string]any{"rpId": rp, "challenge": s.challenges.issue(loginChallenge, rp, "", time.Now()), "timeout": challengeLifetime.Milliseconds(), "userVerification": "required"})
+	reply(w, 200, map[string]any{"rpId": rp, "challenge": s.challenges.issue(loginChallenge, rp, "", s.challengeTime()), "timeout": challengeLifetime.Milliseconds(), "userVerification": "required"})
 }
 
 type wireBytes []byte
@@ -226,7 +229,7 @@ func (c *securityCall) checkClient(raw []byte, rp string, register bool) (string
 	if json.Unmarshal(fields["challenge"], &challenge) != nil {
 		return "", 0, denied(400, "bad_challenge")
 	}
-	now := time.Now().UnixMilli()
+	now := c.challengeTime()
 	expiry, valid := c.challenges.validate(challenge, kind, rp, binding, now)
 	if !valid {
 		return "", 0, denied(400, "bad_challenge")
@@ -357,10 +360,7 @@ func (c *securityCall) registrationOptions(rp string) error {
 	if err != nil {
 		return err
 	}
-	if len(keys) >= maxPasskeys {
-		return denied(409, "too_many_passkeys")
-	}
-	if err := c.authenticate(); err != nil {
+	if err := c.verifySecondFactor(); err != nil {
 		return err
 	}
 	var candidate [16]byte
@@ -377,7 +377,7 @@ func (c *securityCall) registrationOptions(rp string) error {
 	}
 	c.status = 200
 	c.body = map[string]any{
-		"challenge":              c.challenges.issue(registrationChallenge, rp, cookieHash(c.r), time.Now()),
+		"challenge":              c.challenges.issue(registrationChallenge, rp, cookieHash(c.r), c.challengeTime()),
 		"rp":                     map[string]string{"id": rp, "name": "XPush"},
 		"user":                   map[string]string{"id": handle, "name": "admin", "displayName": "XPush 管理员"},
 		"pubKeyCredParams":       []map[string]any{{"type": "public-key", "alg": -7}, {"type": "public-key", "alg": -8}, {"type": "public-key", "alg": -257}},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -139,5 +140,56 @@ func TestResetAdmin2FAOnRunningServer(t *testing.T) {
 	out.Reset()
 	if err := resetAdmin2FA(path, &out); err != nil || !strings.Contains(out.String(), "两步验证原本未开启") {
 		t.Fatal("repeat reset", err)
+	}
+}
+
+func TestResetCommandsWithActiveWriter(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		run    func(string, io.Writer) error
+		notice string
+	}{
+		{"reset-admin-password", resetAdminPassword, "两步验证和通行密钥保持不变"},
+		{"reset-admin-2fa", resetAdmin2FA, "已关闭后台两步验证"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "xpush.db")
+			db, err := store.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			writer, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			tx, err := writer.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec("INSERT INTO meta VALUES('admin_totp_secret',?)", store.NewSecret()); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			done := make(chan error, 1)
+			go func() { done <- tc.run(filepath.Join(dir, "config.toml"), &out) }()
+			select {
+			case err := <-done:
+				t.Fatalf("command returned before commit: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), tc.notice) {
+				t.Fatal("incorrect factor state in command output")
+			}
+		})
 	}
 }

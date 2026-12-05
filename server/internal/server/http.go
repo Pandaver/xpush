@@ -34,7 +34,7 @@ const Version = "0.5.0"
 const SetupWindow = 30 * time.Minute
 
 type adminPassword struct {
-	hash        config.PasswordHash
+	matches     func(string) bool
 	tag, source string
 }
 
@@ -43,7 +43,7 @@ func parseAdminPassword(encoded, source string) (adminPassword, error) {
 	if err != nil {
 		return adminPassword{}, err
 	}
-	return adminPassword{hash: hash, tag: config.Digest(encoded)[:16], source: source}, nil
+	return adminPassword{matches: hash.Matches, tag: config.Digest(encoded)[:16], source: source}, nil
 }
 
 type Server struct {
