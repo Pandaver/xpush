@@ -98,7 +98,7 @@ func matchAdmin(path string) adminRoute {
 		switch route.endpoint {
 		case "login", "logout", "send", "cancel", "setup", "password", "login-options", "totp", "passkeys":
 			route.methods = "POST"
-		case "session", "overview", "icons", "module", "server", "security":
+		case "session", "overview", "history", "icons", "module", "server", "security":
 			route.methods = "GET"
 		case "devices", "tokens":
 			route.methods = "GET, POST"
@@ -244,6 +244,8 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		})
 	case "overview":
 		s.overview(w, r)
+	case "history":
+		s.history(w, r)
 	case "module":
 		if module := s.moduleTemplate(); module != nil {
 			reply(w, 200, module.info)
@@ -320,6 +322,25 @@ func (s *Server) deviceList(ctx context.Context, active bool, id string, now tim
 		}
 	}
 	return devices, nil
+}
+
+func (s *Server) history(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.HistoryFilter{Device: q.Get("device"), State: q.Get("state"), Package: q.Get("pkg")}
+	switch f.State {
+	case "", "pending", "delivered", "failed", "recalled", "dropped":
+	default:
+		fail(w, 400, "invalid_state")
+		return
+	}
+	page, _ := strconv.ParseInt(q.Get("page"), 10, 64)
+	size, _ := strconv.ParseInt(q.Get("size"), 10, 64)
+	result, err := s.db.ListHistory(r.Context(), time.Now(), f, page, size)
+	if err != nil {
+		s.dbError(w, err)
+		return
+	}
+	reply(w, 200, result)
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {

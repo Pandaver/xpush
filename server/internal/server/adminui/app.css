@@ -204,6 +204,10 @@ table.data tr:last-child td{border-bottom:0}
 .mini-side{text-align:right;white-space:nowrap}
 .mini-side b{font-weight:600;font-variant-numeric:tabular-nums}
 
+.history-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:14px 18px}
+.history-filters+.feed{margin-top:0}
+.history-pages{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 18px;border-top:1px solid var(--line);font-size:13px;color:var(--text-2)}
+.upgrade-hint{margin-left:6px;color:var(--warn)}
 .feed{margin-top:8px}
 .feed-item{display:grid;grid-template-columns:58px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 18px;border-top:1px solid var(--line)}
 .feed-time{font-size:13px;font-variant-numeric:tabular-nums;color:var(--text)}
@@ -380,7 +384,8 @@ input.code-input.recovery-input{font-size:16px;letter-spacing:.08em}
   .toast{bottom:calc(92px + env(safe-area-inset-bottom))}
 }
 @media (max-width:560px){
-  .form-grid{grid-template-columns:minmax(0,1fr)}
+  .history-filters,.form-grid{grid-template-columns:minmax(0,1fr)}
+  .feed-main small{white-space:normal;overflow-wrap:anywhere}
   .row{grid-template-columns:minmax(0,1fr)}
   .dev-grid{grid-template-columns:minmax(0,1fr)}
   .totp-setup{grid-template-columns:minmax(0,1fr)}

@@ -373,7 +373,7 @@ func TestRecallMigrationFromAdminSecurity(t *testing.T) {
 	old.Close()
 	s := openStore(t, path)
 	var version, codes, cols int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
 		t.Fatal(version, err)
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM admin_recovery_codes").Scan(&codes); err != nil || codes != 1 {

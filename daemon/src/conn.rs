@@ -297,10 +297,14 @@ async fn read(ws: &mut Ws) -> io::Result<Message> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "WS EOF"))?
         .map_err(io::Error::other)
 }
-async fn hello(ws: &mut Ws, store: &Store) -> io::Result<String> {
+async fn hello(ws: &mut Ws, store: &Store, stats: &Stats) -> io::Result<String> {
     let (epoch, ack) = {
         let s = store.saved.borrow();
         (s.epoch.clone(), s.ack)
+    };
+    let client = {
+        let status = stats.borrow();
+        status.device.client(&status.root)
     };
     send(
         ws,
@@ -308,6 +312,7 @@ async fn hello(ws: &mut Ws, store: &Store) -> io::Result<String> {
             v: 1,
             epoch: &epoch,
             ack,
+            client,
         },
     )
     .await?;
@@ -500,7 +505,7 @@ impl Engine {
             let (mut ws, addr, peer) = short(20, transport).await?;
             let _awake = self.locks.guard();
             // A path works once the server says hello, not when some endpoint accepts a socket.
-            let epoch = short(10, hello(&mut ws, &self.store)).await?;
+            let epoch = short(10, hello(&mut ws, &self.store, &self.stats)).await?;
             Ok((ws, addr, peer, path, epoch))
         };
         // Marking even without a VPN routes this connection past one that starts later.

@@ -262,7 +262,9 @@ func (s *Store) Devices(ctx context.Context, onlyActive bool, id string, now tim
 	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.name,c.prefix,c.source,c.created_at,c.revoked_at,d.last_heartbeat,
  (SELECT count(*) FROM queue WHERE device=c.id AND expires>?),
  (SELECT count(*) FROM heartbeats WHERE device=c.id AND ts>=?),
- (SELECT avg(interval_ms) FROM heartbeats WHERE device=c.id AND ts>=?)
+ (SELECT avg(interval_ms) FROM heartbeats WHERE device=c.id AND ts>=?),
+ coalesce(d.client_version,''),coalesce(d.client_brand,''),coalesce(d.client_model,''),coalesce(d.client_android,''),
+ d.client_sdk,coalesce(d.client_root,''),d.client_seen_at
  FROM device_credentials c LEFT JOIN devices d ON d.id=c.id
  WHERE (NOT ? OR c.revoked_at IS NULL) AND (?='' OR c.id=?) ORDER BY c.id`,
 		now.UnixMilli(), now.Add(-24*time.Hour).UnixMilli(), now.Add(-24*time.Hour).UnixMilli(), onlyActive, id, id)
@@ -273,8 +275,15 @@ func (s *Store) Devices(ctx context.Context, onlyActive bool, id string, now tim
 	list := []Device{}
 	for rows.Next() {
 		var d Device
-		if err := rows.Scan(&d.ID, &d.Name, &d.Prefix, &d.Source, &d.CreatedAt, &d.RevokedAt, &d.LastHeartbeat, &d.Pending, &d.Heartbeats, &d.AvgInterval); err != nil {
+		var c ClientInfo
+		var seen *int64
+		if err := rows.Scan(&d.ID, &d.Name, &d.Prefix, &d.Source, &d.CreatedAt, &d.RevokedAt, &d.LastHeartbeat, &d.Pending, &d.Heartbeats, &d.AvgInterval,
+			&c.Version, &c.Brand, &c.Model, &c.Android, &c.SDK, &c.Root, &seen); err != nil {
 			return nil, err
+		}
+		if seen != nil {
+			c.SeenAt = *seen
+			d.Client = &c
 		}
 		list = append(list, d)
 	}

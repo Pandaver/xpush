@@ -17,15 +17,34 @@ func (s *Store) Heartbeat(ctx context.Context, device string, at int64, interval
 	})
 }
 
+type ClientInfo struct {
+	Version string `json:"version"`
+	Brand   string `json:"brand"`
+	Model   string `json:"model"`
+	Android string `json:"android"`
+	SDK     *int   `json:"sdk"`
+	Root    string `json:"root"`
+	SeenAt  int64  `json:"seen_at"`
+}
+
+func (s *Store) ReportClient(ctx context.Context, device string, c ClientInfo) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,seq,client_version,client_brand,client_model,client_android,client_sdk,client_root,client_seen_at)
+        VALUES(?,0,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET client_version=excluded.client_version,client_brand=excluded.client_brand,
+        client_model=excluded.client_model,client_android=excluded.client_android,client_sdk=excluded.client_sdk,
+        client_root=excluded.client_root,client_seen_at=excluded.client_seen_at`, device, c.Version, c.Brand, c.Model, c.Android, c.SDK, c.Root, c.SeenAt)
+	return err
+}
+
 type DeviceStatus struct {
-	Name           string   `json:"name"`
-	ID             string   `json:"id"`
-	Online         bool     `json:"online"`
-	ConnectedSince *int64   `json:"connected_since"`
-	LastHeartbeat  *int64   `json:"last_heartbeat"`
-	Heartbeats     int64    `json:"heartbeats_24h"`
-	AvgInterval    *float64 `json:"avg_interval_ms"`
-	Pending        int64    `json:"pending"`
+	Client         *ClientInfo `json:"client"`
+	Name           string      `json:"name"`
+	ID             string      `json:"id"`
+	Online         bool        `json:"online"`
+	ConnectedSince *int64      `json:"connected_since"`
+	LastHeartbeat  *int64      `json:"last_heartbeat"`
+	Heartbeats     int64       `json:"heartbeats_24h"`
+	AvgInterval    *float64    `json:"avg_interval_ms"`
+	Pending        int64       `json:"pending"`
 }
 
 type Stats struct {

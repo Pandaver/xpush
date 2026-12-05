@@ -278,6 +278,20 @@ async fn replay_scenario() {
         ..Default::default()
     });
     let stats = state::Status::new(config.server.clone(), "boottime", Default::default());
+    // Use values absent from the host so a fresh probe on either hello fails the assertion.
+    let adb = Temp::new();
+    fs::create_dir(adb.0.join("ksu")).unwrap();
+    {
+        let mut status = stats.borrow_mut();
+        status.root = diagnostics::Root::detect(&adb.0);
+        status.device.parse_properties(
+            "[ro.product.brand]: [Xiaomi]\n[ro.product.model]: [23127PN0CC]\n\
+             [ro.build.version.release]: [16]\n[ro.build.version.sdk]: [36]",
+        );
+    }
+    drop(adb);
+    let client = json!({"version":env!("CARGO_PKG_VERSION"), "brand":"Xiaomi",
+        "model":"23127PN0CC", "android":"16", "sdk":36, "root":"kernelsu"});
     let (events, rx) = broadcast::channel(32);
     let engine = conn::Engine {
         config,
@@ -295,7 +309,7 @@ async fn replay_scenario() {
     let mut peer = accept(&server, &token).await;
     assert_eq!(
         recv(&mut peer).await,
-        json!({"t":"hello","v":1,"epoch":"old","ack":99})
+        json!({"t":"hello","v":1,"epoch":"old","ack":99,"client":client})
     );
     send(&mut peer, json!({"t":"hello_ok","epoch":"new"})).await;
     observed(|| stats.borrow().connected).await;
@@ -385,7 +399,7 @@ async fn replay_scenario() {
     let mut peer = accept(&server, &token).await;
     assert_eq!(
         recv(&mut peer).await,
-        json!({"t":"hello","v":1,"epoch":"new","ack":4})
+        json!({"t":"hello","v":1,"epoch":"new","ack":4,"client":client})
     );
     send(&mut peer, json!({"t":"hello_ok","epoch":"new"})).await;
     send(&mut peer, message(4, m)).await;

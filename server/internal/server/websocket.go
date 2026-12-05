@@ -3,12 +3,15 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/coder/websocket"
 
@@ -91,6 +94,44 @@ func (s *Server) logConfirmations(device string, confirmed []store.Confirmation,
 	return nil
 }
 
+var clientVersion = regexp.MustCompile(`^[0-9A-Za-z.+-]{1,32}$`)
+
+func parseClient(raw json.RawMessage) *store.ClientInfo {
+	var fields map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil {
+		return nil
+	}
+	readString := func(key string) string {
+		var value string
+		if json.Unmarshal(fields[key], &value) != nil {
+			return ""
+		}
+		cleaned := make([]rune, 0, 64)
+		for _, r := range value {
+			if !unicode.IsControl(r) {
+				cleaned = append(cleaned, r)
+				if len(cleaned) == 64 {
+					break
+				}
+			}
+		}
+		return string(cleaned)
+	}
+	c := store.ClientInfo{Version: readString("version"), Brand: readString("brand"), Model: readString("model"),
+		Android: readString("android"), Root: readString("root")}
+	if !clientVersion.MatchString(c.Version) {
+		c.Version = ""
+	}
+	var sdk *int
+	if json.Unmarshal(fields["sdk"], &sdk) == nil && sdk != nil && *sdk >= 0 && *sdk <= 1000 {
+		c.SDK = sdk
+	}
+	if c == (store.ClientInfo{}) {
+		return nil
+	}
+	return &c
+}
+
 func (s *Server) activate(sl *slot, ss *session, hello protocol.Request) error {
 	s.authMu.RLock()
 	defer s.authMu.RUnlock()
@@ -110,6 +151,12 @@ func (s *Server) activate(sl *slot, ss *session, hello protocol.Request) error {
 		sl.active.cancel(errReplaced)
 	}
 	sl.active, sl.latestID = ss, ss.id
+	if client := parseClient(hello.Client); client != nil {
+		client.SeenAt = time.Now().UnixMilli()
+		if err := s.db.ReportClient(ss.ctx, ss.device, *client); err != nil {
+			return errStorage
+		}
+	}
 	return nil
 }
 

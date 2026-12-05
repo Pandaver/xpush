@@ -24,6 +24,7 @@ pub enum Outgoing<'a> {
         v: u8,
         epoch: &'a str,
         ack: u64,
+        client: Value,
     },
     Ack {
         seq: u64,

@@ -5,7 +5,7 @@
 
 const $ = id => document.getElementById(id);
 const S = {
-  server: null, pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, tokens: null, devices: null, icons: null,
+  server: null, pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, history: null, tokens: null, devices: null, icons: null,
   security: null, loginOpts: null, pendingPw: '', codeMode: 'totp',
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
 };
@@ -44,6 +44,7 @@ function sv(tag, attrs, text) {
 
 const ICONS = {
   overview: '<rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/>',
+  history: '<path d="M3 5h17M3 10h9M3 15h5"/><circle cx="16.5" cy="15.5" r="5.5"/><path d="M16.5 12.5v3l2 1.5"/>',
   tokens: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M17.5 5.5l3 3M15 8l2 2"/>',
   devices: '<rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M11 18.5h2"/>',
   send: '<path d="M21.5 2.5 10.6 13.4M21.5 2.5l-6.9 19-4-8.1-8.1-4z"/>',
@@ -304,6 +305,10 @@ const PAGES = {
     title: '概览', nav: '概览', ready: () => !!S.overview, load: loadOverview, render: renderOverview,
     actions: () => [btn('刷新', { icon: 'refresh', short: true, onClick: () => showPage('overview') })],
   },
+  history: {
+    title: '推送记录', nav: '记录', ready: () => S.history?.hash === location.hash, load: loadHistory, render: renderHistory,
+    actions: () => [btn('刷新', { icon: 'refresh', short: true, onClick: () => showPage('history') })],
+  },
   tokens: {
     title: 'API 令牌', nav: '令牌', ready: () => !!S.tokens, load: loadTokens, render: renderTokens,
     actions: () => [btn('新建令牌', { icon: 'plus', kind: 'primary', short: true, onClick: createToken })],
@@ -328,14 +333,16 @@ async function loadSend() { await Promise.all([loadDevices(), loadIcons()]); }
 async function loadSecurity() { S.security = await api('GET', 'security'); }
 
 function currentPage() {
-  const m = location.hash.match(/^#\/([a-z]+)/);
-  return m && PAGES[m[1]] ? m[1] : 'overview';
+  const m = location.hash.match(/^#\/([a-z]+)(?:\?|$)/);
+  return m && Object.hasOwn(PAGES, m[1]) ? m[1] : 'overview';
 }
 function repaint() {
   const p = PAGES[S.page];
   if (p && p.ready()) $('view').replaceChildren(...[p.render()].flat());
 }
+let pageRequest = 0;
 async function showPage(name, { quiet = false } = {}) {
+  const request = ++pageRequest;
   const p = PAGES[name];
   const first = S.page !== name;
   S.page = name;
@@ -348,21 +355,21 @@ async function showPage(name, { quiet = false } = {}) {
   $('top-actions').replaceChildren(...(p.actions ? p.actions() : []));
   const view = $('view');
   const had = p.ready();
-  if (first) {
+  if (first || !had) {
     view.replaceChildren(...(had ? [p.render()].flat() : [h('div', { class: 'loading' }, '加载中…')]));
     window.scrollTo(0, 0);
   } else if (!quiet) view.classList.add('stale');
   try {
     await p.load();
-    if (S.page !== name) return;
+    if (request !== pageRequest || S.page !== name) return;
     // Pages holding user input (send) are rendered once from cache and not replaced on refresh.
     if (!(p.keepOnRefresh && had)) repaint();
   } catch (e) {
-    if (S.page !== name || ['unauthorized', 'setup_required', 'setup_expired'].includes(e.code)) return;
+    if (request !== pageRequest || S.page !== name || ['unauthorized', 'setup_required', 'setup_expired'].includes(e.code)) return;
     if (!had) view.replaceChildren(h('div', { class: 'error-state' }, icon('alert', 28), h('span', {}, errText(e)), btn('重试', { onClick: () => { S.page = ''; showPage(name); } })));
     else if (!quiet) toast(errText(e), 'bad');
   } finally {
-    view.classList.remove('stale');
+    if (request === pageRequest) view.classList.remove('stale');
   }
 }
 async function reload(...loaders) {
@@ -377,6 +384,7 @@ function authScreen(mode, message = '', info = false) {
   clearInterval(S.timer);
   clearInterval(S.setupTimer);
   S.page = '';
+  S.history = null;
   S.security = null;
   if (mode !== 'code') S.pendingPw = '';
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
@@ -938,7 +946,7 @@ function devicesMini(devs) {
       h('span', { class: 'dot ' + (d.online ? 'ok' : ''), title: d.online ? '在线' : '离线' }),
       h('div', { class: 'mini-main' }, h('b', {}, d.name || d.id),
         h('small', {}, d.online ? `在线 · 已连接 ${dur(now - d.connected_since)}`
-          : d.last_heartbeat ? `离线 · 最后心跳 ${ago(d.last_heartbeat)}` : '离线 · 从未连接')),
+          : lastSeen(d) ? `离线 · 最后在线 ${ago(lastSeen(d))}` : '离线 · 从未连接', d.client?.version ? ' · ' + versionLabel(d.client.version) : '')),
       h('div', { class: 'mini-side' }, h('small', {}, d.pending ? '待送达' : '平均心跳'),
         h('b', {}, d.pending ? `${d.pending} 条` : fmtInterval(d.avg_interval_ms)))));
   }
@@ -967,7 +975,7 @@ async function recallPush(id, button) {
     const counts = new Map();
     for (const state of Object.values(res.devices)) counts.set(state, (counts.get(state) || 0) + 1);
     toast([...counts].map(([state, n]) => `${n} 台设备：${recallText[state]}`).join('；'));
-    await reload(loadOverview);
+    if (S.page) await showPage(currentPage());
   } catch (e) {
     toast(errText(e), 'bad');
   } finally {
@@ -975,21 +983,83 @@ async function recallPush(id, button) {
   }
 }
 function recentCard(items) {
-  const card = h('section', { class: 'card' }, cardHead('最近推送', items.length ? `最近 ${items.length} 条` : null));
-  if (!items.length) {
-    card.append(empty('bell', '还没有推送记录', '发一条测试推送看看效果。', h('a', { class: 'btn primary', href: '#/send' }, '去发送')));
-    return card;
-  }
-  card.append(h('div', { class: 'feed' }, items.map(r => h('div', { class: 'feed-item' },
-    h('div', { class: 'feed-time', title: fmtFull(r.ts) }, fmtClock(r.ts), h('small', {}, dayLabel(r.ts))),
-    h('div', { class: 'feed-main' },
-      r.pkg ? h('b', {}, appName(r.pkg)) : h('b', { class: 'none' }, '未记录应用'),
-      h('small', {}, [r.pkg, r.token ? `来自 ${r.token}` : null, `${r.device} #${r.seq}`].filter(Boolean).join(' · '))),
-    h('div', { class: 'feed-actions' }, stateBadge(r),
-      r.id && r.op === 'post' && !r.recall_result && btn('撤回', {
+  return h('section', { class: 'card' }, cardHead('最近推送', null, h('a', { class: 'hint', href: '#/history' }, '全部记录')),
+    items.length ? historyFeed(items, false) : emptyHistory());
+}
+function emptyHistory() {
+  return empty('bell', '还没有推送记录', '发一条测试推送看看效果。', h('a', { class: 'btn primary', href: '#/send' }, '去发送'));
+}
+function historyFeed(items, allowRecall) {
+  return h('div', { class: 'feed' }, items.map(r => {
+    const cancel = r.op === 'cancel';
+    const name = r.pkg ? appName(r.pkg) : '未记录应用';
+    const details = [r.pkg, r.token && `来自 ${r.token}`, `${r.device} #${r.seq}`, r.state === 'failed' && r.result].filter(Boolean).join(' · ');
+    const canRecall = allowRecall && r.op === 'post' && r.id && !r.recall_result && ['delivered', 'pending'].includes(r.state);
+    return h('div', { class: 'feed-item' },
+      h('div', { class: 'feed-time', title: fmtFull(r.ts) }, fmtClock(r.ts), h('small', {}, dayLabel(r.ts))),
+      h('div', { class: 'feed-main' }, h('b', { class: r.pkg ? null : 'none' }, cancel ? '撤回 · ' + name : name),
+        h('small', { title: details }, details)),
+      h('div', { class: 'feed-actions' }, stateBadge(r, cancel), canRecall && btn('撤回', {
         kind: 'sm', title: '撤回这条推送在所有目标设备上的通知', onClick: e => recallPush(r.id, e.currentTarget),
-      }))))));
-  return card;
+      })));
+  }));
+}
+
+const historyStates = { delivered: '已送达', failed: '失败', pending: '等待送达', recalled: '已撤回', dropped: '未送达' };
+function historyParams() {
+  const input = new URLSearchParams(location.hash.split('?')[1]);
+  const params = new URLSearchParams();
+  const page = Number(input.get('page'));
+  params.set('page', Number.isSafeInteger(page) && page > 0 ? page : 1);
+  for (const key of ['device', 'state', 'pkg']) {
+    const value = input.get(key);
+    if (value && (key !== 'state' || Object.hasOwn(historyStates, value))) params.set(key, value);
+  }
+  return params;
+}
+async function loadHistory() {
+  const hash = location.hash, request = pageRequest, params = historyParams();
+  const [data, list] = await Promise.all([api('GET', 'history?' + params), api('GET', 'devices')]);
+  if (request !== pageRequest || S.page !== 'history' || hash !== location.hash) return;
+  const pages = Math.max(1, Math.ceil(data.total / data.size));
+  if (data.page > pages) {
+    params.set('page', pages);
+    location.replace('#/history?' + params);
+    return;
+  }
+  S.history = { hash, data, devices: list.devices, pages };
+}
+function renderHistory() {
+  const { data, devices, pages } = S.history;
+  const params = historyParams();
+  function go(page, key, value) {
+    const next = new URLSearchParams(params);
+    next.set('page', page);
+    if (key) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    location.hash = '#/history?' + next;
+  }
+  function filter(key, label, choices) {
+    const selected = params.get(key) || '';
+    if (selected && !choices.some(([v]) => v === selected)) choices.push([selected, selected]);
+    return h('select', { 'aria-label': label, value: selected, onchange: e => go(1, key, e.target.value) },
+      opt('', '全部' + label), choices.map(([v, text]) => opt(v, text)));
+  }
+  const filtered = ['device', 'state', 'pkg'].some(k => params.has(k));
+  return [h('section', { class: 'card' },
+    h('div', { class: 'history-filters' },
+      filter('device', '设备', devices.map(d => [d.id, d.name || d.id])),
+      filter('state', '状态', Object.entries(historyStates)),
+      filter('pkg', '应用', data.packages.map(pkg => [pkg, appName(pkg)]))),
+    data.items.length ? historyFeed(data.items, true) : filtered
+      ? empty('history', '没有符合条件的记录', '', h('a', { class: 'btn', href: '#/history' }, '清除筛选')) : emptyHistory(),
+    data.total > 0 && h('footer', { class: 'history-pages' }, h('span', {}, `第 ${data.page} / ${pages} 页 · 共 ${fmtNum(data.total)} 条`),
+      pages > 1 && h('div', { class: 'form-actions' },
+        btn('上一页', { kind: 'sm', disabled: data.page === 1, onClick: () => go(data.page - 1) }),
+        btn('下一页', { kind: 'sm', disabled: data.page === pages, onClick: () => go(data.page + 1) })))),
+    h('small', { class: 'field-hint' }, `记录保留 ${data.retention_days} 天`)];
 }
 function failuresCard(f) {
   const entries = Object.entries(f || {}).sort((a, b) => b[1] - a[1]);
@@ -1402,11 +1472,52 @@ function renderDevices() {
   }
   return out;
 }
+const versionLabel = v => v.startsWith('v') ? v : 'v' + v;
+function semverParts(version) {
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\w.-]+))?(?:\+([\w.-]+))?$/.exec(version);
+  if (!match) return null;
+  const pre = match[4]?.split('.') || [], build = match[5]?.split('.') || [];
+  if ([...pre, ...build].some(id => !/^[0-9A-Za-z-]+$/.test(id)) || pre.some(id => /^0\d+$/.test(id))) return null;
+  return { core: match.slice(1, 4), pre };
+}
+function olderVersion(installed, available) {
+  const a = semverParts(installed), b = semverParts(available);
+  if (!a || !b) return false;
+  function compare(x, y) {
+    const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y);
+    if (xn !== yn) return xn ? -1 : 1;
+    if (xn && x.length !== y.length) return x.length - y.length;
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+  for (let i = 0; i < 3; i++) {
+    const diff = compare(a.core[i], b.core[i]);
+    if (diff) return diff < 0;
+  }
+  if (!a.pre.length || !b.pre.length) return a.pre.length > 0 && !b.pre.length;
+  for (let i = 0; i < Math.min(a.pre.length, b.pre.length); i++) {
+    const diff = compare(a.pre[i], b.pre[i]);
+    if (diff) return diff < 0;
+  }
+  return a.pre.length < b.pre.length;
+}
+function moduleVersion(client) {
+  if (!client?.version) return h('span', { class: 'muted', title: client ? null : '0.9.0 之前的版本不上报版本' }, '未知');
+  const available = S.module?.version;
+  return [versionLabel(client.version), available && olderVersion(client.version, available)
+    ? h('small', { class: 'upgrade-hint', title: '可以点“生成安装包”升级' }, '可升级到 ' + versionLabel(available)) : null];
+}
+function systemLabel(client) {
+  const roots = { kernelsu: 'KernelSU', apatch: 'APatch', magisk: 'Magisk' };
+  return [client.android && 'Android ' + client.android, Object.hasOwn(roots, client.root) && roots[client.root]]
+    .filter(Boolean).join(' · ') || '未知';
+}
+// Heartbeats alone miss a device that connected briefly; its client report also proves it was online.
+const lastSeen = d => Math.max(d.last_heartbeat || 0, d.client?.seen_at || 0);
 function deviceCard(d) {
   const now = Date.now();
   const state = d.revoked_at ? badge('', 'ban', '已作废') : d.online ? badge('ok', 'check', '在线') : badge('warn', 'clock', '离线');
   const conn = d.revoked_at ? `作废于 ${fmtTime(d.revoked_at)}`
-    : d.online ? `已连接 ${dur(now - d.connected_since)}` : d.last_heartbeat ? `最后心跳 ${ago(d.last_heartbeat)}` : '从未连接';
+    : d.online ? `已连接 ${dur(now - d.connected_since)}` : lastSeen(d) ? `最后在线 ${ago(lastSeen(d))}` : '从未连接';
   return h('section', { class: 'card dev' + (d.revoked_at ? ' dim' : '') },
     h('div', { class: 'dev-head' },
       h('div', { class: 'dev-icon' + (d.online ? ' on' : '') }, icon('devices', 22)),
@@ -1414,6 +1525,9 @@ function deviceCard(d) {
       state),
     h('dl', { class: 'kv' },
       h('dt', {}, '连接'), h('dd', {}, conn),
+      h('dt', {}, '模块版本'), h('dd', {}, moduleVersion(d.client)),
+      d.client && [h('dt', {}, '机型'), h('dd', {}, [d.client.brand, d.client.model].filter(Boolean).join(' ') || '未知'),
+        h('dt', {}, '系统'), h('dd', {}, systemLabel(d.client))],
       h('dt', {}, '24 小时心跳'), h('dd', {}, `${fmtNum(d.heartbeats_24h)} 次`),
       h('dt', {}, '平均心跳间隔'), h('dd', {}, fmtInterval(d.avg_interval_ms)),
       h('dt', {}, '待送达'), h('dd', {}, `${fmtNum(d.pending)} 条`),
@@ -1631,9 +1745,10 @@ function renderSend() {
     const b = cancel ? cancelBtn : sendBtn;
     setBusy(b, true);
     try {
-      const res = await api('POST', cancel ? 'cancel' : 'send', sendPayload(f, cancel));
-      rememberPkg(f.to.trim());
-      track(res, cancel);
+      const payload = sendPayload(f, cancel);
+      const res = await api('POST', cancel ? 'cancel' : 'send', payload);
+      rememberPkg(payload.to);
+      track(res, cancel, payload.to);
     } catch (e) {
       formErr.textContent = errText(e); formErr.hidden = false;
     } finally {
@@ -1644,7 +1759,7 @@ function renderSend() {
   form.addEventListener('submit', e => { e.preventDefault(); submit(false); });
   cancelBtn.addEventListener('click', () => submit(true));
 
-  async function track(res, cancel) {
+  async function track(res, cancel, pkg) {
     const my = ++S.track;
     const entries = Object.entries(res.seqs || {});
     resultCard.hidden = false;
@@ -1656,21 +1771,24 @@ function renderSend() {
     });
     result.replaceChildren(...rows.map(r => r.el));
     if (!rows.length) result.replaceChildren(h('p', { class: 'muted' }, '没有发往任何设备。'));
+    const query = new URLSearchParams({ pkg, size: Math.min(100, Math.max(30, rows.length)) });
     const deadline = Date.now() + 20000;
     while (rows.some(r => !r.done) && Date.now() < deadline) {
       await sleep(1500);
       if (S.track !== my || S.page !== 'send') return;
-      let o;
-      try { o = await api('GET', 'overview'); } catch { continue; }
-      S.overview = o;
+      let history;
+      try { history = await api('GET', 'history?' + query); } catch { continue; }
       for (const r of rows) {
-        const it = o.recent.find(x => x.device === r.dev && x.seq === r.seq);
+        const it = history.items.find(x => x.device === r.dev && x.seq === r.seq);
         if (it && it.state !== 'pending') { r.done = true; r.slot.replaceChildren(stateBadge(it, cancel)); }
       }
     }
+    if (!rows.some(r => !r.done) || S.track !== my || S.page !== 'send') return;
+    let devices = S.devices;
+    try { devices = (await api('GET', 'devices')).devices; } catch { /* use the latest available list */ }
     for (const r of rows) {
       if (r.done) continue;
-      const d = S.overview && S.overview.devices.find(x => x.id === r.dev);
+      const d = devices.find(x => x.id === r.dev);
       r.slot.replaceChildren(badge('warn', 'clock', d && !d.online ? '设备离线，上线后送达' : '仍在队列中'));
     }
   }

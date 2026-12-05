@@ -33,13 +33,13 @@ func TestMigrateExistingDatabase(t *testing.T) {
 		t.Fatal("epoch lost")
 	}
 	var version, n int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
 		t.Fatal(version, err)
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM history JOIN queue USING(device,seq) WHERE history.pkg IS NULL AND history.token_id IS NULL AND queue.token_id IS NULL").Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if _, err = s.db.Exec("PRAGMA user_version=5"); err != nil {
+	if _, err = s.db.Exec("PRAGMA user_version=6"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -384,5 +384,52 @@ func TestAdminResetsWaitForWriter(t *testing.T) {
 				t.Fatal("reset after lock release", err)
 			}
 		})
+	}
+}
+
+func TestMigrateVersionFourClients(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v4.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := old.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []func(*sql.Tx) error{migrateCredentials, migrateAdminSecurity, migrateRecall} {
+		if err := step(tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO devices VALUES('a',42,12);
+        INSERT INTO device_credentials(id,hash,prefix,source,created_at) VALUES('a','hash','prefix','admin',0);
+        PRAGMA user_version=4`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, path)
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+		t.Fatal(version, err)
+	}
+	devices, err := s.Devices(t.Context(), true, "a", time.Now())
+	if err != nil || len(devices) != 1 || devices[0].Client != nil || devices[0].LastHeartbeat == nil || *devices[0].LastHeartbeat != 12 {
+		t.Fatal(devices, err)
+	}
+	if err := s.ReportClient(t.Context(), "a", ClientInfo{Version: "0.9.0", SeenAt: 123}); err != nil {
+		t.Fatal(err)
+	}
+	var seq int
+	if err := s.db.QueryRow("SELECT seq FROM devices WHERE id='a'").Scan(&seq); err != nil || seq != 42 {
+		t.Fatal(seq, err)
 	}
 }

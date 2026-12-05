@@ -15,27 +15,42 @@ pub struct Device {
 }
 
 impl Device {
+    pub fn client(&self, root: &Root) -> serde_json::Value {
+        serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "brand": self.brand,
+            "model": self.model,
+            "android": self.release,
+            "sdk": self.sdk,
+            "root": root.kind,
+        })
+    }
+
+    pub fn parse_properties(&mut self, props: &str) {
+        for line in props.lines() {
+            let Some((name, value)) = line
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .and_then(|s| s.split_once("]: ["))
+            else {
+                continue;
+            };
+            match name {
+                "ro.build.version.sdk" => self.sdk = value.parse().ok(),
+                "ro.build.version.release" => self.release = Some(value.into()),
+                "ro.product.manufacturer" => self.manufacturer = Some(value.into()),
+                "ro.product.brand" => self.brand = Some(value.into()),
+                "ro.product.model" => self.model = Some(value.into()),
+                "ro.build.display.id" => self.rom = Some(value.into()),
+                _ => {}
+            }
+        }
+    }
+
     pub fn read() -> Self {
         let mut device = Self::default();
         if let Ok(out) = Command::new("/system/bin/getprop").output() {
-            for line in String::from_utf8_lossy(&out.stdout).lines() {
-                let Some((name, value)) = line
-                    .strip_prefix('[')
-                    .and_then(|s| s.strip_suffix(']'))
-                    .and_then(|s| s.split_once("]: ["))
-                else {
-                    continue;
-                };
-                match name {
-                    "ro.build.version.sdk" => device.sdk = value.parse().ok(),
-                    "ro.build.version.release" => device.release = Some(value.into()),
-                    "ro.product.manufacturer" => device.manufacturer = Some(value.into()),
-                    "ro.product.brand" => device.brand = Some(value.into()),
-                    "ro.product.model" => device.model = Some(value.into()),
-                    "ro.build.display.id" => device.rom = Some(value.into()),
-                    _ => {}
-                }
-            }
+            device.parse_properties(&String::from_utf8_lossy(&out.stdout));
         }
         // This procfs entry exposes the uname release of the current UTS namespace.
         device.kernel = fs::read_to_string("/proc/sys/kernel/osrelease")

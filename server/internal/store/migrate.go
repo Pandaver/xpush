@@ -23,10 +23,10 @@ func (s *Store) migrate() error {
 		if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version > 4 {
+		if version > 5 {
 			return fmt.Errorf("unsupported database version %d", version)
 		}
-		if version == 4 {
+		if version == 5 {
 			return nil
 		}
 		if _, err := tx.Exec(schema); err != nil {
@@ -36,14 +36,14 @@ func (s *Store) migrate() error {
 		for _, step := range []struct {
 			version int
 			apply   func(*sql.Tx) error
-		}{{2, migrateCredentials}, {3, migrateAdminSecurity}, {4, migrateRecall}} {
+		}{{2, migrateCredentials}, {3, migrateAdminSecurity}, {4, migrateRecall}, {5, migrateClientInfo}} {
 			if version < step.version {
 				if err := step.apply(tx); err != nil {
 					return err
 				}
 			}
 		}
-		_, err := tx.Exec("PRAGMA user_version=4")
+		_, err := tx.Exec("PRAGMA user_version=5")
 		return err
 	})
 }
@@ -105,5 +105,19 @@ BEGIN
  UPDATE history SET replaced=1 WHERE device=OLD.device AND pkg=OLD.pkg
  AND collapse_id=OLD.collapse_id AND collapse_id<>'' AND op='post' AND seq<OLD.seq AND replaced=0 AND recall_result='';
 END;`)
+	return err
+}
+
+// Version 5: the last client report accepted from an active device.
+func migrateClientInfo(tx *sql.Tx) error {
+	if err := addColumns(tx, []struct{ table, name, kind string }{
+		{"devices", "client_version", "TEXT"}, {"devices", "client_brand", "TEXT"},
+		{"devices", "client_model", "TEXT"}, {"devices", "client_android", "TEXT"},
+		{"devices", "client_sdk", "INTEGER"}, {"devices", "client_root", "TEXT"},
+		{"devices", "client_seen_at", "INTEGER"},
+	}); err != nil {
+		return err
+	}
+	_, err := tx.Exec("CREATE INDEX history_package_time ON history(pkg,ts DESC,seq DESC)")
 	return err
 }

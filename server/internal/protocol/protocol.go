@@ -32,13 +32,14 @@ type Delivery struct {
 }
 
 type Request struct {
-	Type    string `json:"t"`
-	Version int    `json:"v,omitempty"`
-	Epoch   string `json:"epoch,omitempty"`
-	Ack     *int64 `json:"ack,omitempty"`
-	Seq     *int64 `json:"seq,omitempty"`
-	Error   string `json:"err,omitempty"`
-	SHA     string `json:"sha,omitempty"`
+	Client  json.RawMessage `json:"client,omitempty"`
+	Type    string          `json:"t"`
+	Version int             `json:"v,omitempty"`
+	Epoch   string          `json:"epoch,omitempty"`
+	Ack     *int64          `json:"ack,omitempty"`
+	Seq     *int64          `json:"seq,omitempty"`
+	Error   string          `json:"err,omitempty"`
+	SHA     string          `json:"sha,omitempty"`
 }
 
 type Response struct {

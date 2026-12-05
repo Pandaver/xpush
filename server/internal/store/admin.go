@@ -170,7 +170,6 @@ func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, rec
 	for i := range hours {
 		hours[i].T = start + int64(i)*step
 	}
-	recent = []Recent{}
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, "SELECT page_count*page_size FROM pragma_page_count(), pragma_page_size()").Scan(&size); err != nil {
 			return err
@@ -197,25 +196,8 @@ func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, rec
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		events, err := tx.QueryContext(ctx, `SELECT h.message_id,h.op,h.recall_result,h.device,h.seq,h.ts,h.pkg,CASE WHEN h.token_id=0 THEN '后台' ELSE t.name END,
- CASE WHEN h.recall_result IN ('removed','recalled') THEN 'recalled'
- WHEN h.acked IS NOT NULL THEN CASE WHEN coalesce(h.result,'')='' THEN 'delivered' ELSE 'failed' END
- WHEN q.expires>? THEN 'pending' ELSE 'dropped' END,coalesce(h.result,''),
- CASE WHEN h.acked IS NOT NULL THEN max(0,h.acked-h.ts) END
- FROM history h LEFT JOIN queue q USING(device,seq) LEFT JOIN api_tokens t ON t.id=h.token_id
- ORDER BY h.ts DESC,h.device ASC,h.seq DESC LIMIT 30`, now.UnixMilli())
-		if err != nil {
-			return err
-		}
-		defer events.Close()
-		for events.Next() {
-			var r Recent
-			if err := events.Scan(&r.ID, &r.Op, &r.RecallResult, &r.Device, &r.Seq, &r.TS, &r.Package, &r.Token, &r.State, &r.Result, &r.Latency); err != nil {
-				return err
-			}
-			recent = append(recent, r)
-		}
-		return events.Err()
+		recent, err = historyItems(ctx, tx, now, HistoryFilter{}, 6, 0)
+		return err
 	})
 	return
 }
