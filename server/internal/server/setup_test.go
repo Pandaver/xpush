@@ -131,7 +131,7 @@ func TestDatabasePasswordChange(t *testing.T) {
 	change := fmt.Sprintf(`{"current":%q,"new":%q}`, a.password, newPassword)
 	badIP := func(r *http.Request) { r.Header.Set("X-Real-IP", "192.0.2.2") }
 	for range 4 {
-		errorCode(t, a.call(t, "POST", passwordPath, `{"current":"wrong","new":"unused"}`, 401, badIP).Body.Bytes(), "bad_password")
+		errorCode(t, a.call(t, "POST", passwordPath, `{"current":"wrong","new":"unused-valid-password"}`, 401, badIP).Body.Bytes(), "bad_password")
 	}
 	a.call(t, "POST", "/admin/api/login", `{"password":""}`, 401, badIP)
 	for _, path := range []string{passwordPath, "/admin/api/login"} {

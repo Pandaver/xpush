@@ -24,7 +24,7 @@ func TestMigrateExistingDatabase(t *testing.T) {
 	if _, err = old.Exec(schema + `INSERT INTO meta VALUES('epoch','old');
  INSERT INTO history(device,seq,ts) VALUES('a',1,1);
  INSERT INTO queue VALUES('a',1,1,999,'com.app','','{}');
- ALTER TABLE history ADD COLUMN pkg TEXT;`); err != nil {
+ ALTER TABLE history ADD COLUMN pkg TEXT; PRAGMA user_version=1;`); err != nil {
 		t.Fatal(err)
 	}
 	old.Close()
@@ -33,13 +33,13 @@ func TestMigrateExistingDatabase(t *testing.T) {
 		t.Fatal("epoch lost")
 	}
 	var version, n int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
 		t.Fatal(version, err)
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM history JOIN queue USING(device,seq) WHERE history.pkg IS NULL AND history.token_id IS NULL AND queue.token_id IS NULL").Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if _, err = s.db.Exec("PRAGMA user_version=3"); err != nil {
+	if _, err = s.db.Exec("PRAGMA user_version=4"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -250,5 +250,64 @@ func TestEnqueueChecksLiveCredentials(t *testing.T) {
 		if _, err := s.Enqueue(ctx, target, 0, protocol.Message{}, "", "", 2, 3, 4); !errors.Is(err, want) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestMigrateVersionTwoSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v2.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(schema+credentialsSchema+`ALTER TABLE history ADD COLUMN pkg TEXT;
+ ALTER TABLE history ADD COLUMN token_id INTEGER; ALTER TABLE queue ADD COLUMN token_id INTEGER;
+ INSERT INTO meta VALUES('epoch','existing'); INSERT INTO admin_sessions VALUES('hash',0,?,0,'ip','agent','tag');
+ PRAGMA user_version=2`, time.Now().Add(time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, path)
+	if s.Epoch != "existing" {
+		t.Fatal("lost epoch")
+	}
+	err = s.AdminTransaction(t.Context(), func(tx *AdminTx) error {
+		session, err := tx.Session("hash", "tag", time.Now())
+		if err == nil && (session.Method != "password" || session.PasskeyID != nil) {
+			t.Fatal("old session method")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoveryConsumptionRollsBackWithSession(t *testing.T) {
+	s := openStore(t, ":memory:")
+	ctx := t.Context()
+	session := AdminSession{Hash: config.Digest(NewSecret()), Created: time.Now()}
+	if err := s.StartSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	code := config.Digest(NewSecret())
+	err := s.AdminTransaction(ctx, func(tx *AdminTx) error { return tx.ReplaceCodes([]string{code}, time.Now().UnixMilli()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.AdminTransaction(ctx, func(tx *AdminTx) error {
+		if err := tx.ConsumeCode(code); err != nil {
+			return err
+		}
+		return tx.StartSession(session) // Duplicate hash forces the entire login to roll back.
+	})
+	if err == nil {
+		t.Fatal("expected session conflict")
+	}
+	err = s.AdminTransaction(ctx, func(tx *AdminTx) error { return tx.ConsumeCode(code) })
+	if err != nil {
+		t.Fatal("failed login spent the recovery code", err)
 	}
 }

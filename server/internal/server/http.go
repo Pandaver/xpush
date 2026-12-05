@@ -58,6 +58,7 @@ type Server struct {
 	limitsMu   sync.Mutex
 	hits       map[int64][]time.Time
 	login      loginLimiter
+	challenges challengeStore
 	template   moduleCache
 	links      packageLinks
 	slotsMu    sync.Mutex
@@ -71,6 +72,8 @@ type Server struct {
 
 func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 	s := &Server{db: db, log: log, started: time.Now(), hits: map[int64][]time.Time{}, slots: map[string]*slot{}}
+	rand.Read(s.challenges.key[:])
+	s.challenges.used = make(map[string]int64)
 	s.dialContext = (&net.Dialer{}).DialContext
 	s.rootPool = x509.SystemCertPool
 	ctx := context.Background()
@@ -180,6 +183,14 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, hash strin
 }
 
 func reply(w http.ResponseWriter, status int, v any) {
+	if audit, ok := w.(*loginAudit); ok && status >= 400 {
+		switch data := v.(type) {
+		case map[string]string:
+			audit.reason = data["error"]
+		case map[string]any:
+			audit.reason, _ = data["error"].(string)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)

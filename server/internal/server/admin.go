@@ -96,9 +96,9 @@ func matchAdmin(path string) adminRoute {
 	route := adminRoute{endpoint: parts[0]}
 	if len(parts) == 1 {
 		switch route.endpoint {
-		case "login", "logout", "send", "cancel", "setup", "password":
+		case "login", "logout", "send", "cancel", "setup", "password", "login-options", "totp", "passkeys":
 			route.methods = "POST"
-		case "session", "overview", "icons", "module", "server":
+		case "session", "overview", "icons", "module", "server", "security":
 			route.methods = "GET"
 		case "devices", "tokens":
 			route.methods = "GET, POST"
@@ -111,6 +111,27 @@ func matchAdmin(path string) adminRoute {
 	}
 	route.key = key
 	switch route.endpoint {
+	case "totp":
+		if len(parts) == 2 && slices.Contains([]string{"secret", "disable", "recovery-codes"}, key) {
+			route.endpoint += "/" + key
+			route.methods = "POST"
+		}
+	case "passkeys":
+		if len(parts) != 2 {
+			return adminRoute{}
+		}
+		if key == "options" {
+			route.endpoint = "passkeys/options"
+			route.methods = "POST"
+			break
+		}
+		id, err := strconv.ParseUint(key, 10, 63)
+		if err != nil || id == 0 {
+			return adminRoute{}
+		}
+		route.endpoint = "passkey"
+		route.tokenID = int64(id)
+		route.methods = "PATCH, DELETE"
 	case "icons":
 		route.endpoint = "icon"
 		route.methods = "GET, PUT, DELETE"
@@ -148,11 +169,23 @@ func validOrigin(r *http.Request) bool {
 		return false
 	}
 	u, err := url.Parse(origins[0])
-	return err == nil && u.Scheme == "https" && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+	return err == nil && u.Scheme == "https" && u.Host != "" && origins[0] == "https://"+u.Host &&
+		strings.EqualFold(strings.TrimSuffix(u.Host, ":443"), strings.TrimSuffix(r.Host, ":443"))
 }
 
 func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.EscapedPath()
+	if path == "/admin/api/login" {
+		audit := &loginAudit{ResponseWriter: w, method: "password"}
+		defer func() {
+			args := []any{"ip", s.clientIP(r), "ok", audit.reason == "", "method", audit.method}
+			if audit.reason != "" {
+				args = append(args, "reason", audit.reason)
+			}
+			s.log.Info("admin_login", args...)
+		}()
+		w = audit
+	}
 	s.login.mu.RLock()
 	password := s.password
 	s.login.mu.RUnlock()
@@ -177,12 +210,12 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "bad_origin")
 		return
 	}
-	if rt.endpoint != "login" && rt.endpoint != "logout" && rt.endpoint != "session" && rt.endpoint != "setup" {
+	if rt.endpoint != "login" && rt.endpoint != "login-options" && rt.endpoint != "logout" && rt.endpoint != "session" && rt.endpoint != "setup" {
 		if !s.requireSession(w, r, password.tag) {
 			return
 		}
 	}
-	if r.Method == "GET" || r.Method == "DELETE" || rt.endpoint == "logout" || strings.Contains(rt.endpoint, "/") {
+	if r.Method == "GET" || r.Method == "DELETE" || slices.Contains([]string{"logout", "login-options", "totp/secret", "tokens/revoke", "devices/reset", "devices/revoke"}, rt.endpoint) {
 		var b [1]byte
 		if n, err := io.ReadFull(r.Body, b[:]); n != 0 || err != io.EOF {
 			fail(w, 400, "invalid_input")
@@ -192,10 +225,10 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	switch rt.endpoint {
 	case "setup":
 		s.setupAdmin(w, r, password)
-	case "password":
-		s.changeAdminPassword(w, r, password)
-	case "login":
-		s.loginAdmin(w, r)
+	case "login", "password", "security", "totp", "totp/secret", "totp/disable", "totp/recovery-codes", "passkeys/options", "passkeys", "passkey":
+		s.securityAPI(w, r, rt, password)
+	case "login-options":
+		s.loginOptions(w, r)
 	case "logout":
 		s.logoutAdmin(w, r)
 	case "session":
@@ -252,10 +285,7 @@ func adminJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if !ok {
 		return false
 	}
-	data = bytes.Trim(data, " \t\r\n")
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if len(data) == 0 || data[0] != '{' || !utf8.Valid(data) || dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
+	if !strictObject(data, dst) {
 		fail(w, 400, "invalid_input")
 		return false
 	}
@@ -347,4 +377,14 @@ func (s *Server) adminIcons(w http.ResponseWriter, r *http.Request, rt adminRout
 		w.Header().Set("Content-Type", "image/png")
 		w.Write(data)
 	}
+}
+
+func strictObject(raw []byte, dst any) bool {
+	raw = bytes.Trim(raw, " \t\r\n")
+	if len(raw) == 0 || raw[0] != '{' || !utf8.Valid(raw) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst) == nil && dec.Decode(new(any)) == io.EOF
 }

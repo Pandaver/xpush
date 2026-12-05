@@ -23,30 +23,45 @@ func (s *Store) migrate() error {
 		if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version > 2 {
+		if version > 3 {
 			return fmt.Errorf("unsupported database version %d", version)
 		}
 		if _, err := tx.Exec(schema); err != nil {
 			return err
 		}
-		if version == 2 {
+		if version == 3 {
 			return nil
 		}
-		if _, err := tx.Exec(credentialsSchema); err != nil {
-			return err
-		}
-		for _, col := range []struct{ table, name, kind string }{{"history", "pkg", "TEXT"}, {"history", "token_id", "INTEGER"}, {"queue", "token_id", "INTEGER"}} {
-			var exists bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", col.table, col.name).Scan(&exists); err != nil {
+		if version < 2 {
+			if err := migrateCredentials(tx); err != nil {
 				return err
 			}
-			if !exists {
-				if _, err := tx.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.kind); err != nil {
-					return err
-				}
-			}
 		}
-		_, err := tx.Exec("PRAGMA user_version=2")
+		_, err := tx.Exec(`CREATE TABLE admin_recovery_codes(hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+CREATE TABLE admin_passkeys(id INTEGER PRIMARY KEY, credential_id BLOB NOT NULL UNIQUE, rp_id TEXT NOT NULL,
+ public_key BLOB NOT NULL, algorithm INTEGER NOT NULL, sign_count INTEGER NOT NULL, backup_eligible INTEGER NOT NULL,
+ transports TEXT NOT NULL DEFAULT '[]', name TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER);
+ALTER TABLE admin_sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'password';
+ALTER TABLE admin_sessions ADD COLUMN passkey_id INTEGER;
+PRAGMA user_version=3;`)
 		return err
 	})
+}
+
+func migrateCredentials(tx *sql.Tx) error {
+	if _, err := tx.Exec(credentialsSchema); err != nil {
+		return err
+	}
+	for _, col := range []struct{ table, name, kind string }{{"history", "pkg", "TEXT"}, {"history", "token_id", "INTEGER"}, {"queue", "token_id", "INTEGER"}} {
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", col.table, col.name).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.kind); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

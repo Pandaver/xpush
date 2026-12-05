@@ -31,7 +31,7 @@ func main() {
 	flag.StringVar(&path, "config", path, "TOML configuration file")
 	flag.Parse()
 	command := flag.Arg(0)
-	if command == "reset-admin-password" || command == "show-pin" {
+	if command == "reset-admin-password" || command == "reset-admin-2fa" || command == "show-pin" {
 		// Accept -config on either side of the subcommand.
 		flag.CommandLine.Parse(flag.Args()[1:])
 		if flag.NArg() != 0 {
@@ -41,6 +41,8 @@ func main() {
 		var err error
 		if command == "show-pin" {
 			err = showPin(path, os.Stdout)
+		} else if command == "reset-admin-2fa" {
+			err = resetAdmin2FA(path, os.Stdout)
 		} else {
 			err = resetAdminPassword(path, os.Stdout)
 		}
@@ -81,14 +83,46 @@ func resetAdminPassword(path string, out io.Writer) error {
 		return err
 	}
 	defer db.Close()
-	if err := db.ResetAdminPassword(context.Background()); err != nil {
+	var factors bool
+	if err := db.AdminTransaction(context.Background(), func(tx *store.AdminTx) error {
+		enabled, keys, err := tx.FactorStatus()
+		if err != nil {
+			return err
+		}
+		factors = enabled || keys > 0
+		return tx.ResetPassword()
+	}); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "已清除后台密码。重启服务后 30 分钟内打开 /admin/ 重新设置。")
 	if cfg.AdminPasswordHash != "" {
 		fmt.Fprintln(out, "配置文件中的 admin_password_hash 仍然生效，需要先删除它")
 	}
+	if factors {
+		fmt.Fprintln(out, "两步验证和通行密钥保持不变；如需一并清除，运行 reset-admin-2fa。")
+	}
 	return nil
+}
+
+func resetAdmin2FA(path string, out io.Writer) error {
+	if _, err := config.Load(path); err != nil {
+		return err
+	}
+	db, err := store.Open(filepath.Join(filepath.Dir(path), "xpush.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	enabled, keys, err := db.ResetAdmin2FA(context.Background())
+	if err != nil {
+		return err
+	}
+	state := "两步验证原本未开启"
+	if enabled {
+		state = "已关闭后台两步验证"
+	}
+	_, err = fmt.Fprintf(out, "%s，删除 %d 个通行密钥，并注销所有后台登录，立即生效。\n", state, keys)
+	return err
 }
 
 func run(ctx context.Context, log *slog.Logger, path string) error {

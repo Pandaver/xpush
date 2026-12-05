@@ -70,7 +70,7 @@ docker compose logs xpush | grep listening     # 日志里的 pin 和 cert_sha25
 docker compose logs xpush | grep setup_token
 ```
 
-口令防止服务暴露在公网时被别人抢先设置密码，只保存在内存中，每次重启都会更换。设置管理员密码后会自动登录。密码至少 10 个 Unicode 码点，UTF-8 编码最多 1024 字节。错过窗口时，在 Compose 目录执行 `docker compose restart xpush`，然后用新口令重新设置。
+口令防止服务暴露在公网时被别人抢先设置密码，只保存在内存中，每次重启都会更换。首次设置管理员密码后会自动登录。若重置密码前已开启两步验证，设置完成后需用新密码和验证码登录。密码至少 10 个 Unicode 码点，UTF-8 编码最多 1024 字节。错过窗口时，在 Compose 目录执行 `docker compose restart xpush`，然后用新口令重新设置。
 
 用 IP 直连时浏览器会提示证书不受信任，确认 `cert_sha256` 与浏览器显示的证书指纹一致后继续访问即可。
 
@@ -91,7 +91,19 @@ IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose 
 
 容器未运行时，将管道中的 `docker compose exec -T xpush xpush-server hash-password` 换成 `docker compose run --rm -T xpush hash-password`。把输出放进 `data/config.toml` 顶部的 `admin_password_hash = '…'`，放在任何 `[[...]]` 段之前，然后运行 `docker compose restart xpush`。更换密码哈希并重启后，旧会话失效。
 
-升级时停服备份整个数据目录，再用新版镜像启动。服务会自动迁移旧的 SQLite 库，并在每次启动时导入配置中尚未入库的凭据。数据库只保存 token 的 SHA-256 和供辨认的前六位。已有记录保留后台设置和作废状态。设备重置后，旧配置不会覆盖新凭据。在后台确认导入后，建议从配置中删除 `[[api_tokens]]` 和 `[[devices]]` 明文段。此后在后台创建、修改和作废凭据均即时生效。回退旧服务须恢复升级前的数据库备份。从 0.3.x 升级的注意事项见 [CHANGELOG](../CHANGELOG.md)。
+升级时停服备份整个数据目录，再用新版镜像启动。服务会自动将 SQLite 库迁移到版本 3，并在每次启动时导入配置中尚未入库的凭据。数据库只保存 token 的 SHA-256 和供辨认的前六位。已有记录保留后台设置和作废状态。设备重置后，旧配置不会覆盖新凭据。在后台确认导入后，建议从配置中删除 `[[api_tokens]]` 和 `[[devices]]` 明文段。此后在后台创建、修改和作废凭据均即时生效。回退旧服务须恢复升级前的数据库备份。从 0.3.x 升级的注意事项见 [CHANGELOG](../CHANGELOG.md)。
+
+### 两步验证和通行密钥
+
+在后台“账号安全”页开启两步验证。用验证器 App 扫码并输入当前的 6 位验证码，将返回的 10 个一次性恢复码离线保存。丢了手机时，可用密码加一个恢复码登录。重新生成恢复码后，旧码立即失效。
+
+使用域名和浏览器信任的正式 HTTPS 证书访问后台时，可以添加通行密钥，例如通过 nginx 反代的入口。用通行密钥登录时，在设备上解锁即可。IP 直连入口支持密码和两步验证。
+
+如果恢复码也丢了，在服务器的 Compose 目录执行以下命令。命令立即关闭两步验证、删除全部通行密钥并注销所有后台登录。怀疑有人动过后台时，请修改管理员密码，再执行此命令并重新登记自己的验证器和通行密钥。
+
+```sh
+docker compose exec xpush xpush-server reset-admin-2fa
+```
 
 ## 设备安装包
 

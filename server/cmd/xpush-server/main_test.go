@@ -79,3 +79,65 @@ func TestResetAdminPassword(t *testing.T) {
 		}
 	}
 }
+
+func TestResetAdmin2FAOnRunningServer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	db, err := store.Open(filepath.Join(dir, "xpush.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	password := store.NewSecret()
+	hash, err := config.GeneratePasswordHash(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := config.Digest(hash)[:16]
+	cookie := store.NewSecret()
+	session := store.AdminSession{Hash: config.Digest(cookie), Tag: tag, Created: time.Now()}
+	if err = db.SetAdminPassword(t.Context(), hash, true, session); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := server.New(db, cfg, certLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.AdminTransaction(t.Context(), func(tx *store.AdminTx) error {
+		if err := tx.EnableTOTP("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 1, []string{config.Digest(store.NewSecret())}, session.Hash, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+		return tx.AddPasskey(&store.Passkey{CredentialID: []byte{1}, PublicKey: []byte{2}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, endpoint, body string) int {
+		r := httptest.NewRequest(method, "https://push.example/admin/api/"+endpoint, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-XPush-Admin", "1")
+		r.Header.Set("Cookie", "xpush_admin="+cookie)
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		return w.Code
+	}
+	login := `{"password":"` + password + `"}`
+	if call("POST", "login", login) != 401 || call("GET", "session", "") != 200 {
+		t.Fatal("initial auth state")
+	}
+	var out bytes.Buffer
+	if err := resetAdmin2FA(path, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "删除 1 个通行密钥") || call("GET", "session", "") != 401 || call("POST", "login", login) != 204 {
+		t.Fatal("live reset failed")
+	}
+	out.Reset()
+	if err := resetAdmin2FA(path, &out); err != nil || !strings.Contains(out.String(), "两步验证原本未开启") {
+		t.Fatal("repeat reset", err)
+	}
+}

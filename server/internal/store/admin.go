@@ -54,6 +54,8 @@ const SessionLifetime = 30 * 24 * time.Hour
 type AdminSession struct {
 	Hash, OldHash, IP, Agent, Tag string
 	Created                       time.Time
+	Method                        string
+	PasskeyID                     *int64
 }
 
 func (session AdminSession) insert(ctx context.Context, tx *sql.Tx) error {
@@ -62,8 +64,11 @@ func (session AdminSession) insert(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
+	if session.Method == "" {
+		session.Method = "password"
+	}
 	now := session.Created
-	_, err := tx.ExecContext(ctx, `INSERT INTO admin_sessions(hash,created_at,expires_at,last_seen_at,ip,user_agent,pw_tag) VALUES(?,?,?,?,?,?,?)`, session.Hash, now.UnixMilli(), now.Add(SessionLifetime).UnixMilli(), now.UnixMilli(), session.IP, session.Agent, session.Tag)
+	_, err := tx.ExecContext(ctx, `INSERT INTO admin_sessions(hash,created_at,expires_at,last_seen_at,ip,user_agent,pw_tag,method,passkey_id) VALUES(?,?,?,?,?,?,?,?,?)`, session.Hash, now.UnixMilli(), now.Add(SessionLifetime).UnixMilli(), now.UnixMilli(), session.IP, session.Agent, session.Tag, session.Method, session.PasskeyID)
 	return err
 }
 
@@ -80,35 +85,40 @@ func (s *Store) AdminPasswordHash(ctx context.Context) (string, error) {
 var ErrPasswordSet = errors.New("admin password already set")
 
 func (s *Store) SetAdminPassword(ctx context.Context, encoded string, setup bool, session AdminSession) error {
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		if setup {
-			err := requireRow(tx.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES('admin_password_hash',?) ON CONFLICT(key) DO NOTHING", encoded))
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrPasswordSet
-			}
-			if err != nil {
-				return err
-			}
-		} else {
-			if err := requireRow(tx.ExecContext(ctx, "UPDATE meta SET value=? WHERE key='admin_password_hash'", encoded)); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM admin_sessions"); err != nil {
-				return err
-			}
+	return s.AdminTransaction(ctx, func(a *AdminTx) error { return a.SetPassword(encoded, setup, &session) })
+}
+
+func (a *AdminTx) SetPassword(encoded string, setup bool, session *AdminSession) error {
+	tx, ctx := a.tx, a.ctx
+	if setup {
+		err := requireRow(tx.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES('admin_password_hash',?) ON CONFLICT(key) DO NOTHING", encoded))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPasswordSet
 		}
-		return session.insert(ctx, tx)
-	})
+		if err != nil {
+			return err
+		}
+	} else {
+		if err := requireRow(tx.ExecContext(ctx, "UPDATE meta SET value=? WHERE key='admin_password_hash'", encoded)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM admin_sessions"); err != nil {
+			return err
+		}
+	}
+	if session == nil {
+		return nil
+	}
+	return session.insert(ctx, tx)
 }
 
 func (s *Store) ResetAdminPassword(ctx context.Context) error {
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM meta WHERE key='admin_password_hash'"); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, "DELETE FROM admin_sessions")
-		return err
-	})
+	return s.AdminTransaction(ctx, func(a *AdminTx) error { return a.ResetPassword() })
+}
+
+func (a *AdminTx) ResetPassword() error {
+	_, err := a.tx.ExecContext(a.ctx, `DELETE FROM meta WHERE key='admin_password_hash'; DELETE FROM admin_sessions`)
+	return err
 }
 
 func (s *Store) Session(ctx context.Context, hash, tag string, now time.Time) (bool, error) {
