@@ -24,6 +24,24 @@
       <p id="login-err" class="form-error" role="alert" hidden></p>
       <button id="login-btn" class="btn primary block" type="submit">登录</button>
     </form>
+    <div id="login-alt" class="login-alt" hidden>
+      <span class="login-or">或</span>
+      <button id="passkey-btn" class="btn block" type="button">使用通行密钥登录</button>
+      <p id="passkey-err" class="form-error" role="alert" hidden></p>
+    </div>
+    <form id="code-form" class="login-form" hidden>
+      <label class="field">
+        <span id="code-label" class="field-label">验证码</span>
+        <input id="code-input" class="mono code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required aria-describedby="code-hint">
+        <span id="code-hint" class="field-hint">打开验证器 App，输入 XPush 的 6 位验证码。</span>
+      </label>
+      <p id="code-err" class="form-error" role="alert" hidden></p>
+      <button id="code-btn" class="btn primary block" type="submit">验证</button>
+      <div class="login-links">
+        <button id="code-switch" class="link-btn" type="button">改用恢复码</button>
+        <button id="code-back" class="link-btn" type="button">返回</button>
+      </div>
+    </form>
     <form id="setup-form" class="login-form" hidden>
       <label class="field">
         <span class="field-label">初始化口令</span>
@@ -60,7 +78,7 @@
     </a>
     <nav id="nav" class="nav" aria-label="主导航"></nav>
     <a class="side-logout github side-github" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">GitHub</a>
-    <button id="chpw" class="side-logout" type="button">修改密码</button>
+    <a id="sec" class="side-logout" href="#/security" data-page="security">账号安全</a>
     <button id="logout" class="side-logout" type="button">退出登录</button>
   </aside>
   <main class="main">
@@ -69,7 +87,7 @@
       <h1 id="page-title">概览</h1>
       <div id="top-actions" class="top-actions"></div>
       <a class="icon-btn github top-logout" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"></a>
-      <button id="chpw-m" class="icon-btn top-logout" type="button" aria-label="修改密码" title="修改密码"></button>
+      <a id="sec-m" class="icon-btn top-logout" href="#/security" data-page="security" aria-label="账号安全" title="账号安全"></a>
       <button id="logout-m" class="icon-btn top-logout" type="button" aria-label="退出登录" title="退出登录"></button>
     </header>
     <section id="view" class="view" aria-live="polite"></section>

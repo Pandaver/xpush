@@ -53,7 +53,9 @@ code{background:var(--surface-3);padding:1px 6px;border-radius:6px;word-break:br
 .side-github{margin-top:auto}
 .login-github{margin-top:16px}
 .side-logout{display:flex;align-items:center;gap:11px;height:40px;padding:0 12px;border:0;border-radius:10px;background:none;color:var(--text-3);cursor:pointer;text-align:left;font-weight:560}
-.side-logout:hover{background:var(--surface-2);color:var(--text)}
+.side-logout:hover{background:var(--surface-2);color:var(--text);text-decoration:none}
+.side-logout.active{background:var(--accent-soft);color:var(--accent-ink)}
+.icon-btn.active{background:var(--accent-soft);color:var(--accent-ink)}
 .main{min-width:0;padding:0 32px 56px}
 /* The header spans the full width (sticky blur) but its content lines up with .view. */
 .top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;height:68px;margin:0 -32px 4px;padding:0 calc(32px + max(0px,(100% - var(--page)) / 2));background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
@@ -136,6 +138,7 @@ input.mono,textarea.mono{font-family:var(--mono);font-size:13px}
 .form-grid .full{grid-column:1/-1}
 .stack{display:flex;flex-direction:column;gap:14px}
 .form-error{color:var(--bad);font-size:13px}
+.form-error.info{color:var(--text-2)}
 .form-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 details.more>summary,details.fold>summary,details.chart-table>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;color:var(--text-2);font-weight:600;font-size:13px;user-select:none}
 details>summary::-webkit-details-marker{display:none}
@@ -313,6 +316,30 @@ dialog.dlg::backdrop{background:rgba(10,12,16,.45);backdrop-filter:blur(2px)}
 .login-form{display:flex;flex-direction:column;gap:14px;text-align:left}
 .setup-deadline{font-size:13px;color:var(--warn);background:var(--warn-soft);border-radius:10px;padding:8px 12px}
 .login-disabled{display:flex;flex-direction:column;gap:10px;color:var(--text-2);font-size:13.5px;text-align:left}
+.login-alt{display:flex;flex-direction:column;gap:14px;margin-top:16px}
+.login-or{display:flex;align-items:center;gap:12px;color:var(--text-3);font-size:12.5px}
+.login-or::before,.login-or::after{content:"";flex:1;height:1px;background:var(--line)}
+.login-alt .form-error{text-align:left}
+.login-links{display:flex;justify-content:space-between;gap:12px}
+.link-btn{padding:2px 0;border:0;background:none;color:var(--accent-ink);font-size:13px;font-weight:550;cursor:pointer}
+.link-btn:hover{text-decoration:underline}
+input.code-input{height:46px;font-size:22px;font-weight:600;letter-spacing:.3em;text-align:center}
+input.code-input.recovery-input{font-size:16px;letter-spacing:.08em}
+
+/* ---------- account security ---------- */
+.sec{display:flex;flex-direction:column;gap:16px;max-width:880px}
+.sec-body{display:flex;flex-direction:column;gap:12px;padding:12px 18px 18px}
+.sec-text{color:var(--text-2);font-size:13.5px;line-height:1.6}
+.sec-text b{color:var(--text)}
+.sec-actions{display:flex;flex-wrap:wrap;gap:8px}
+.sec-foot{padding:14px 18px 18px;border-top:1px solid var(--line)}
+.pk{display:flex;align-items:center;gap:12px;padding:12px 18px;border-top:1px solid var(--line)}
+.pk-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:var(--accent-soft);color:var(--accent-ink);flex:none}
+.pk-main{flex:1;min-width:0}
+.pk-main small{display:block;margin-top:2px;font-size:12px;color:var(--text-3)}
+.pk-actions{display:flex;gap:6px;flex:none}
+.totp-setup{display:grid;grid-template-columns:auto minmax(0,1fr);gap:20px;align-items:start}
+.recovery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 16px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);font:600 14px/1.7 var(--mono);text-align:center;user-select:all}
 
 /* ---------- responsive ---------- */
 @media (max-width:1100px){
@@ -353,6 +380,12 @@ dialog.dlg::backdrop{background:rgba(10,12,16,.45);backdrop-filter:blur(2px)}
   .form-grid{grid-template-columns:minmax(0,1fr)}
   .row{grid-template-columns:minmax(0,1fr)}
   .dev-grid{grid-template-columns:minmax(0,1fr)}
+  .totp-setup{grid-template-columns:minmax(0,1fr)}
+  .totp-setup>.pkg-qr{justify-self:center}
+  .pk{flex-wrap:wrap;padding-left:14px;padding-right:14px}
+  .pk-actions{width:100%;padding-left:50px}
+  .sec-body{padding:12px 14px 14px}
+  .sec-foot{padding:12px 14px 14px}
   .feed-item{grid-template-columns:48px minmax(0,1fr);row-gap:6px}
   .feed-item>.badge{grid-column:2;justify-self:start}
   .card-head{padding:14px 14px 0}

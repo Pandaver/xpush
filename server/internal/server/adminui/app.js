@@ -6,6 +6,7 @@
 const $ = id => document.getElementById(id);
 const S = {
   server: null, pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, tokens: null, devices: null, icons: null,
+  security: null, loginOpts: null, pendingPw: '', codeMode: 'totp',
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
 };
 
@@ -69,6 +70,8 @@ const ICONS = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  shield: '<path d="M12 21.5s7.5-3.6 7.5-9.6V5.6L12 2.8 4.5 5.6v6.3c0 6 7.5 9.6 7.5 9.6z"/><path d="m9 12 2 2 4-4"/>',
+  passkey: '<circle cx="9" cy="7.5" r="4"/><path d="M2.5 20.5a6.5 6.5 0 0 1 10-5.5"/><circle cx="18" cy="13.5" r="2.5"/><path d="M18 16v5.5M18 19.5h2"/>',
 };
 function icon(name, size = 18) {
   const span = document.createElement('span');
@@ -165,6 +168,10 @@ const ERR = {
   invalid_icon_name: '图标名只能包含字母、数字、. _ -，最长 64 位', unknown_icon: '图标不存在，请先上传', unknown_device: '设备不存在或已作废',
   no_devices: '还没有可用的设备，请先在“设备”页添加', invalid_png: '不是有效的 PNG，或宽高超过 512 像素', too_large: '文件太大，上限 64 KB',
   not_found: '要操作的对象不存在，可能已被删除', database_error: '服务器数据库出错，请稍后再试', invalid_body_size: '内容太长',
+  code_required: '请输入两步验证码', bad_code: '验证码不对，或已经用过', invalid_secret: '密钥格式不正确，请关闭后重新开启',
+  totp_enabled: '两步验证已经开启了', totp_disabled: '两步验证没有开启', passkey_needs_domain: '用 IP 地址打开后台时不能使用通行密钥',
+  bad_challenge: '操作超时，请重试', bad_passkey: '通行密钥验证没有通过', passkey_exists: '这个通行密钥已经添加过了',
+  too_many_passkeys: '最多添加 20 个通行密钥',
 };
 class ApiError extends Error {
   constructor(code, status, data) { super(code); this.code = code; this.status = status; this.data = data || {}; }
@@ -306,6 +313,7 @@ const PAGES = {
   },
   send: { title: '发送测试', nav: '发送', ready: () => !!(S.devices && S.icons), load: loadSend, render: renderSend, keepOnRefresh: true },
   icons: { title: '图标', nav: '图标', ready: () => !!S.icons, load: loadIcons, render: renderIcons },
+  security: { title: '账号安全', ready: () => !!S.security, load: loadSecurity, render: renderSecurity },
 };
 async function loadOverview() { S.overview = await api('GET', 'overview'); }
 async function loadTokens() { S.tokens = (await api('GET', 'tokens')).tokens || []; }
@@ -316,6 +324,7 @@ async function loadDevices() {
 }
 async function loadIcons() { S.icons = (await api('GET', 'icons')).icons || []; }
 async function loadSend() { await Promise.all([loadDevices(), loadIcons()]); }
+async function loadSecurity() { S.security = await api('GET', 'security'); }
 
 function currentPage() {
   const m = location.hash.match(/^#\/([a-z]+)/);
@@ -361,25 +370,34 @@ async function reload(...loaders) {
 }
 
 /* ---------------- session ---------------- */
-// Auth screen modes: login, setup (first run, within the setup window), expired (window passed).
-function authScreen(mode, message = '') {
+// Auth screen modes: login, code (second step after the password), setup (first run,
+// within the setup window), expired (window passed).
+function authScreen(mode, message = '', info = false) {
   clearInterval(S.timer);
   clearInterval(S.setupTimer);
   S.page = '';
+  S.security = null;
+  if (mode !== 'code') S.pendingPw = '';
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   $('app').hidden = true;
   $('login').hidden = false;
   $('login-form').hidden = mode !== 'login';
+  $('code-form').hidden = mode !== 'code';
+  $('login-alt').hidden = mode !== 'login' || !passkeyCapable();
+  $('passkey-err').hidden = true;
   $('setup-form').hidden = mode !== 'setup';
   $('setup-expired').hidden = mode !== 'expired';
-  $('login-sub').textContent = { login: '请输入管理员密码', setup: '首次使用，请设置管理员密码', expired: '设置时间已过' }[mode];
-  const err = $(mode === 'setup' ? 'setup-err' : 'login-err');
+  $('login-sub').textContent = { login: '请输入管理员密码', code: '两步验证', setup: '首次使用，请设置管理员密码', expired: '设置时间已过' }[mode];
+  const err = $({ setup: 'setup-err', code: 'code-err' }[mode] || 'login-err');
   err.textContent = message; err.hidden = !message;
+  err.classList.toggle('info', info);
   document.title = 'XPush 管理后台';
-  const focus = { login: 'login-pw', setup: 'setup-token' }[mode];
+  const focus = { login: 'login-pw', setup: 'setup-token', code: 'code-input' }[mode];
   if (focus) setTimeout(() => $(focus).focus(), 0);
+  // Fetch the challenge ahead of time: Safari only allows WebAuthn calls made directly from a tap.
+  if (mode === 'login' && passkeyCapable()) loginOptions(true).catch(() => {});
 }
-function showLogin(message = '') { authScreen('login', message); }
+function showLogin(message = '', info = false) { authScreen('login', message, info); }
 function showSetup(code, data) {
   if (code === 'setup_expired' || !data || !data.setup_deadline) { authScreen('expired'); return; }
   if (!$('setup-form').hidden && !$('login').hidden) return;
@@ -406,16 +424,23 @@ function showApp() {
 }
 async function boot() {
   for (const el of [$('nav'), $('tabbar')]) {
-    el.replaceChildren(...Object.entries(PAGES).map(([k, p]) => h('a', { href: '#/' + k, 'data-page': k }, icon(k, 20), h('span', {}, p.nav))));
+    el.replaceChildren(...Object.entries(PAGES).filter(([, p]) => p.nav).map(([k, p]) => h('a', { href: '#/' + k, 'data-page': k }, icon(k, 20), h('span', {}, p.nav))));
   }
   for (const link of document.querySelectorAll('.github')) link.prepend(icon('github', 20));
   $('logout').prepend(icon('logout'));
   $('logout-m').append(icon('logout', 20));
-  $('chpw').prepend(icon('lock'));
-  $('chpw-m').append(icon('lock', 20));
+  $('sec').prepend(icon('shield'));
+  $('sec-m').append(icon('shield', 20));
+  $('passkey-btn').prepend(icon('passkey'));
   for (const b of [$('logout'), $('logout-m')]) b.addEventListener('click', logout);
-  for (const b of [$('chpw'), $('chpw-m')]) b.addEventListener('click', changePassword);
   $('login-form').addEventListener('submit', login);
+  $('code-form').addEventListener('submit', verifyCode);
+  $('code-input').addEventListener('input', e => {
+    if (S.codeMode === 'totp' && /^\d{6}$/.test(e.target.value.replace(/\s/g, '')) && !$('code-btn').disabled) $('code-form').requestSubmit();
+  });
+  $('code-switch').addEventListener('click', () => codeMode(S.codeMode === 'totp' ? 'recovery' : 'totp'));
+  $('code-back').addEventListener('click', () => showLogin());
+  $('passkey-btn').addEventListener('click', passkeyLogin);
   $('setup-form').addEventListener('submit', setup);
   window.addEventListener('hashchange', () => { if (!$('app').hidden) showPage(currentPage()); });
   document.addEventListener('visibilitychange', () => {
@@ -432,13 +457,13 @@ async function enterApp() {
   const [s, server] = await Promise.all([api('GET', 'session'), api('GET', 'server')]);
   S.server = server;
   S.pwSource = s.password_source || '';
-  for (const b of [$('chpw'), $('chpw-m')]) b.hidden = S.pwSource === 'config';
   showApp();
 }
 async function login(e) {
   e.preventDefault();
   const b = $('login-btn'), pw = $('login-pw'), err = $('login-err');
   err.hidden = true;
+  $('passkey-err').hidden = true;
   setBusy(b, true);
   try {
     await api('POST', 'login', { password: pw.value });
@@ -446,10 +471,108 @@ async function login(e) {
     await enterApp();
   } catch (x) {
     if (x.code === 'setup_required' || x.code === 'setup_expired') return;
+    err.classList.remove('info');
+    if (x.code === 'code_required') {
+      const password = pw.value;
+      pw.value = '';
+      authScreen('code');
+      S.pendingPw = password;
+      codeMode('totp');
+      return;
+    }
     err.textContent = errText(x); err.hidden = false;
     pw.select();
   } finally {
     setBusy(b, false);
+  }
+}
+function codeMode(mode) {
+  S.codeMode = mode;
+  const totp = mode === 'totp', input = $('code-input');
+  $('code-label').textContent = totp ? '验证码' : '恢复码';
+  $('code-hint').textContent = totp ? '打开验证器 App，输入 XPush 的 6 位验证码。' : '输入保存的恢复码，每个只能用一次。';
+  $('code-switch').textContent = totp ? '改用恢复码' : '改用验证码';
+  input.inputMode = totp ? 'numeric' : 'text';
+  input.autocomplete = totp ? 'one-time-code' : 'off';
+  input.maxLength = totp ? 7 : 16;
+  input.classList.toggle('recovery-input', !totp);
+  input.value = '';
+  $('code-err').hidden = true;
+  setTimeout(() => input.focus(), 0);
+}
+async function verifyCode(e) {
+  e.preventDefault();
+  const b = $('code-btn'), input = $('code-input'), err = $('code-err');
+  if (b.disabled) return;
+  err.hidden = true;
+  setBusy(b, true);
+  try {
+    const res = await api('POST', 'login', { password: S.pendingPw, code: input.value });
+    S.pendingPw = '';
+    input.value = '';
+    await enterApp();
+    if (res && res.recovery_codes_left != null) {
+      const n = res.recovery_codes_left;
+      if (n > 3) toast(`已用恢复码登录，还剩 ${n} 个`);
+      else toast(`已用恢复码登录，只剩 ${n} 个，请在“账号安全”里重新生成`, 'bad');
+    }
+  } catch (x) {
+    if (x.code === 'setup_required' || x.code === 'setup_expired') return;
+    if (x.code === 'bad_password') { showLogin('密码已经变了，请重新输入'); return; }
+    err.textContent = x.code !== 'bad_code' ? errText(x)
+      : S.codeMode === 'totp' ? '验证码不对。请输入 App 里最新的验证码，并确认手机时间准确。' : '恢复码不对，或已经用过';
+    err.hidden = false;
+    input.select();
+  } finally {
+    setBusy(b, false);
+  }
+}
+
+/* ---------------- passkeys (WebAuthn) ---------------- */
+const b64e = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64d = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+// Browsers reject IP addresses as WebAuthn relying party IDs; location.hostname keeps the brackets of IPv6.
+const ipHost = host => /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith('[');
+const passkeyCapable = () => !!(window.PublicKeyCredential && navigator.credentials && window.isSecureContext) && !ipHost(location.hostname);
+function passkeyError(e, creating) {
+  if (e instanceof ApiError) return errText(e);
+  switch (e && e.name) {
+    case 'NotAllowedError': return creating ? '已取消，或等待超时' : '已取消，或这台设备上没有这个后台的通行密钥';
+    case 'InvalidStateError': return '这台设备或这个密码管理器里已经有这个后台的通行密钥了';
+    case 'SecurityError': return '当前地址不能使用通行密钥，需要用域名和受信任的证书打开后台';
+    case 'AbortError': return '已取消';
+    default: return (e && e.message) || String(e);
+  }
+}
+async function loginOptions(fresh = false) {
+  const o = S.loginOpts;
+  if (!fresh && o && Date.now() - o.at < 240000) return o.data;
+  const data = await api('POST', 'login-options');
+  S.loginOpts = { data, at: Date.now() };
+  return data;
+}
+async function passkeyLogin() {
+  const b = $('passkey-btn'), err = $('passkey-err');
+  err.hidden = true;
+  $('login-err').hidden = true;
+  setBusy(b, true);
+  try {
+    const o = await loginOptions();
+    const cred = await navigator.credentials.get({
+      publicKey: { challenge: b64d(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification },
+    });
+    const r = cred.response;
+    const passkey = { id: b64e(cred.rawId), client_data: b64e(r.clientDataJSON), authenticator_data: b64e(r.authenticatorData), signature: b64e(r.signature) };
+    if (r.userHandle && r.userHandle.byteLength) passkey.user_handle = b64e(r.userHandle);
+    S.loginOpts = null;
+    await api('POST', 'login', { passkey });
+    await enterApp();
+  } catch (x) {
+    if (x.code === 'setup_required' || x.code === 'setup_expired') return;
+    err.textContent = passkeyError(x, false); err.hidden = false;
+  } finally {
+    setBusy(b, false);
+    if (!$('login').hidden && !S.loginOpts) loginOptions().catch(() => {});
   }
 }
 async function setup(e) {
@@ -461,10 +584,12 @@ async function setup(e) {
   if (pw.value !== pw2.value) return fail('两次输入的密码不一致');
   setBusy(b, true);
   try {
-    await api('POST', 'setup', { password: pw.value, token: $('setup-token').value.trim() });
+    const res = await api('POST', 'setup', { password: pw.value, token: $('setup-token').value.trim() });
     $('setup-token').value = '';
     pw.value = pw2.value = '';
     clearInterval(S.setupTimer);
+    // With two-step verification still on, setup only saves the password; log in with it plus a code.
+    if (res && res.login_required) { showLogin('密码已设置。两步验证仍然开启，请用新密码和验证码登录。', true); return; }
     await enterApp();
     toast('管理员密码已设置');
   } catch (x) {
@@ -478,17 +603,20 @@ async function setup(e) {
 function changePassword() {
   const pw = () => h('input', { type: 'password', required: true, autocomplete: 'new-password', minlength: 10 });
   const cur = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  const code = S.security && S.security.totp.enabled ? codeInput() : null;
   const next = pw(), again = pw();
   openDialog({
     title: '修改管理员密码',
-    body: h('div', { class: 'stack' }, field('当前密码', cur), field('新密码', next, '至少 10 个字符。'), field('再输入一次新密码', again),
+    body: h('div', { class: 'stack' }, field('当前密码', cur), code ? field('两步验证码', code, CODE_HINT) : null,
+      field('新密码', next, '至少 10 个字符。'), field('再输入一次新密码', again),
       h('p', { class: 'field-hint' }, '修改后，其他浏览器和设备上的登录会全部失效。')),
     actions: [{ label: '取消' }, {
       label: '修改', primary: true, onClick: async () => {
         if ([...next.value].length < 10) throw new Error(ERR.invalid_password);
         if (next.value !== again.value) throw new Error('两次输入的新密码不一致');
-        await api('POST', 'password', { current: cur.value, new: next.value });
+        await api('POST', 'password', code ? { current: cur.value, new: next.value, code: code.value } : { current: cur.value, new: next.value });
         toast('密码已修改，其他设备上的登录已失效');
+        reload(loadSecurity);
       },
     }],
   });
@@ -496,8 +624,259 @@ function changePassword() {
 }
 async function logout() {
   try { await api('POST', 'logout'); } catch { /* cookie is cleared server-side either way */ }
-  S.overview = S.tokens = S.devices = S.icons = null;
+  S.overview = S.tokens = S.devices = S.icons = S.security = null;
   showLogin();
+}
+
+/* ---------------- account security ---------------- */
+const CODE_HINT = '验证器 App 里的 6 位验证码，也可以输入恢复码。';
+const codeInput = () => h('input', { type: 'text', class: 'mono', required: true, autocomplete: 'one-time-code', maxlength: 16, spellcheck: 'false' });
+// Password, plus a code once two-step verification is on: required for every security change.
+function reauthFields() {
+  const pw = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  const code = S.security && S.security.totp.enabled ? codeInput() : null;
+  return {
+    el: [field('管理员密码', pw), code ? field('两步验证码', code, CODE_HINT) : null],
+    value: () => (code ? { password: pw.value, code: code.value } : { password: pw.value }),
+    focus: () => setTimeout(() => pw.focus(), 0),
+  };
+}
+function renderSecurity() {
+  const s = S.security;
+  return h('div', { class: 'sec' }, passwordCard(s), totpCard(s), passkeyCard(s));
+}
+function passwordCard(s) {
+  const config = s.password_source === 'config';
+  return h('section', { class: 'card' }, cardHead('管理员密码'),
+    h('div', { class: 'sec-body' },
+      h('p', { class: 'sec-text' }, config
+        ? ['密码由服务器 ', h('code', {}, 'config.toml'), ' 里的 ', h('code', {}, 'admin_password_hash'), ' 管理，请在那里修改。']
+        : '用于登录后台，也用于确认下面这些安全设置的修改。改密码后，其他浏览器和设备上的登录会失效。'),
+      config ? null : h('div', { class: 'sec-actions' }, btn('修改密码', { icon: 'lock', onClick: changePassword }))));
+}
+function totpCard(s) {
+  const t = s.totp;
+  const head = cardHead('两步验证', null, t.enabled ? badge('ok', 'check', '已开启') : badge('', null, '未开启'));
+  if (!t.enabled) {
+    return h('section', { class: 'card' }, head, h('div', { class: 'sec-body' },
+      h('p', { class: 'sec-text' }, '开启后，用密码登录还要输入手机验证器 App 里的 6 位验证码，即使密码泄露，别人也登录不了。Google Authenticator、Microsoft Authenticator、1Password 等都可以用。'),
+      h('div', { class: 'sec-actions' }, btn('开启两步验证', { kind: 'primary', icon: 'shield', onClick: enableTotp }))));
+  }
+  const left = t.recovery_codes_left;
+  return h('section', { class: 'card' }, head, h('div', { class: 'sec-body' },
+    h('p', { class: 'sec-text' }, '用密码登录时需要输入验证码，用通行密钥登录不需要。'),
+    h('p', { class: 'sec-text' }, '剩余恢复码 ', strong(String(left)), ' 个。手机丢失或换机时，可以用恢复码代替验证码登录，每个只能用一次。'),
+    left <= 3 ? banner('warn', left ? `恢复码只剩 ${left} 个，建议重新生成。` : '恢复码已经用完。手机丢失时将无法用密码登录，请重新生成。') : null,
+    h('div', { class: 'sec-actions' },
+      btn('重新生成恢复码', { icon: 'rotate', onClick: regenCodes }),
+      btn('关闭两步验证', { kind: 'danger', onClick: disableTotp }))));
+}
+function passkeyCard(s) {
+  let blocker = null, warning = null;
+  if (!s.passkey_rp_id) blocker = '用 IP 地址打开后台时不能使用通行密钥。请从域名入口打开后台，比如 nginx 反代的地址，再来添加。';
+  else if (!passkeyCapable()) blocker = '这个浏览器不支持通行密钥。';
+  else if (S.server && S.server.access && S.server.access.tls === 'pinned') {
+    warning = '当前地址用的是服务器自签的证书。除非这台设备已经信任这张证书，浏览器不允许在这里使用通行密钥，请从有正式证书的域名入口打开后台。';
+  }
+  const list = s.passkeys;
+  const can = !blocker && list.length < 20;
+  return h('section', { class: 'card' }, cardHead('通行密钥', list.length ? `${list.length} 个` : null),
+    h('div', { class: 'sec-body' },
+      h('p', { class: 'sec-text' }, '用指纹、面容或设备锁屏密码直接登录，不用输入密码和验证码。通行密钥保存在你的设备或密码管理器里，只能在添加时所用的域名上使用。'),
+      blocker ? banner('', blocker) : warning ? banner('warn', warning) : null),
+    list.length ? h('div', { class: 'pk-list' }, list.map(p => passkeyRow(p, s))) : null,
+    can ? h('div', { class: 'sec-foot' }, btn('添加通行密钥', { kind: list.length ? '' : 'primary', icon: 'plus', onClick: addPasskey })) : null);
+}
+function passkeyRow(p, s) {
+  const current = !!s.session && s.session.passkey_id === p.id;
+  const meta = [`添加于 ${fmtDate(p.created_at)}`, p.last_used_at ? `最近使用 ${ago(p.last_used_at)}` : '从未使用', p.backup_eligible ? '可同步' : '仅存于一台设备'];
+  return h('div', { class: 'pk' },
+    h('div', { class: 'pk-icon' }, icon('passkey', 20)),
+    h('div', { class: 'pk-main' },
+      h('div', { class: 'row-title' }, h('span', {}, p.name), current ? badge('accent', null, '当前登录') : null),
+      h('small', {}, meta.join(' · ')),
+      p.rp_id !== s.passkey_rp_id ? h('small', {}, `只能在 ${p.rp_id} 上使用`) : null),
+    h('div', { class: 'pk-actions' },
+      btn('重命名', { kind: 'sm', icon: 'edit', onClick: () => renamePasskey(p) }),
+      btn('删除', { kind: 'sm danger', onClick: () => deletePasskey(p, current) })));
+}
+async function enableTotp() {
+  let sec;
+  try { sec = await api('POST', 'totp/secret'); } catch (e) { toast(errText(e), 'bad'); return; }
+  const code = h('input', { type: 'text', class: 'mono', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 7, required: true, spellcheck: 'false' });
+  const pw = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  const key = codeBox(sec.secret.replace(/(.{4})(?=.)/g, '$1 '), 'secret');
+  key.dataset.text = sec.secret;
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+  openDialog({
+    title: '开启两步验证', wide: true,
+    body: [
+      h('div', { class: 'totp-setup' },
+        h('div', { class: 'pkg-qr' }, qrSVG(sec.uri, 168, '两步验证二维码')),
+        h('div', { class: 'stack' },
+          h('ol', { class: 'steps' },
+            h('li', {}, '在手机上打开验证器 App，扫描二维码添加 XPush。'),
+            h('li', {}, '在下面输入 App 显示的 6 位验证码和管理员密码。')),
+          field('无法扫码时，在 App 里手动输入密钥', key),
+          touch ? h('a', { class: 'btn sm', href: sec.uri }, '用这台设备上的验证器打开') : null)),
+      h('div', { class: 'form-grid' }, field('验证码', code), field('管理员密码', pw)),
+      h('p', { class: 'field-hint' }, '开启后，其他浏览器和设备上的登录会失效，需要重新登录。'),
+    ],
+    actions: [{ label: '取消' }, {
+      label: '开启', primary: true, onClick: async () => {
+        let res;
+        try {
+          res = await api('POST', 'totp', { password: pw.value, secret: sec.secret, code: code.value });
+        } catch (e) {
+          if (e.code === 'bad_code') throw new Error('验证码不对。请输入 App 里最新的验证码，并确认手机时间准确。');
+          throw e;
+        }
+        reload(loadSecurity);
+        setTimeout(() => showRecoveryCodes(res.recovery_codes, true), 0);
+      },
+    }],
+  });
+  setTimeout(() => code.focus(), 0);
+}
+function download(text, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const a = h('a', { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function showRecoveryCodes(codes, enabled) {
+  const text = codes.join('\n');
+  const file = `XPush 管理后台恢复码\n${location.host}\n生成于 ${fmtFull(Date.now())}\n\n${text}\n\n每个恢复码只能用一次。重新生成后，这些码全部作废。\n`;
+  openDialog({
+    title: enabled ? '两步验证已开启' : '新的恢复码',
+    body: [
+      banner('warn', strong('恢复码只显示这一次。'), '手机丢失或换机时，可以用恢复码代替验证码登录，每个只能用一次。请存进密码管理器或打印出来，不要和手机放在一起。'),
+      h('div', { class: 'recovery' }, codes.map(c => h('span', {}, c))),
+      h('div', { class: 'sec-actions' },
+        btn('复制', { kind: 'sm', icon: 'copy', onClick: () => copy(text, '恢复码已复制') }),
+        btn('下载', { kind: 'sm', icon: 'download', onClick: () => download(file, `xpush-recovery-codes-${location.hostname}.txt`) })),
+    ],
+    actions: [{ label: '我已保存', primary: true }],
+  });
+}
+function disableTotp() {
+  const f = reauthFields();
+  openDialog({
+    title: '关闭两步验证',
+    body: [h('p', { class: 'confirm-text' }, '关闭后，只用密码就能登录，现有的恢复码全部作废。'), f.el],
+    actions: [{ label: '取消' }, {
+      label: '关闭', primary: true, kind: 'danger solid', onClick: async () => {
+        await api('POST', 'totp/disable', f.value());
+        toast('两步验证已关闭');
+        reload(loadSecurity);
+      },
+    }],
+  });
+  f.focus();
+}
+function regenCodes() {
+  const f = reauthFields();
+  openDialog({
+    title: '重新生成恢复码',
+    body: [h('p', { class: 'confirm-text' }, '生成 10 个新的恢复码，旧的恢复码立即作废。'), f.el],
+    actions: [{ label: '取消' }, {
+      label: '生成', primary: true, onClick: async () => {
+        const res = await api('POST', 'totp/recovery-codes', f.value());
+        reload(loadSecurity);
+        setTimeout(() => showRecoveryCodes(res.recovery_codes, false), 0);
+      },
+    }],
+  });
+  f.focus();
+}
+function defaultPasskeyName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua)) return 'iPad';
+  if (/Android/.test(ua)) return 'Android 手机';
+  if (/Macintosh/.test(ua)) return 'Mac';
+  if (/Windows/.test(ua)) return 'Windows 电脑';
+  if (/Linux/.test(ua)) return 'Linux 电脑';
+  return '通行密钥';
+}
+function addPasskey() {
+  const name = h('input', { type: 'text', maxlength: 40, required: true, value: defaultPasskeyName(), autocomplete: 'off' });
+  const f = reauthFields();
+  openDialog({
+    title: '添加通行密钥',
+    body: [field('名称', name, '方便以后辨认，比如设备或密码管理器的名字。'), f.el],
+    actions: [{ label: '取消' }, {
+      label: '下一步', primary: true, onClick: async () => {
+        const label = name.value.trim();
+        if (!label) throw new Error(ERR.invalid_name);
+        const options = await api('POST', 'passkeys/options', f.value());
+        setTimeout(() => createPasskey(label, options), 0);
+      },
+    }],
+  });
+  setTimeout(() => name.select(), 0);
+}
+// Second step in its own dialog: navigator.credentials.create() must run straight from a click.
+function createPasskey(name, o) {
+  openDialog({
+    title: '添加通行密钥',
+    body: h('p', { class: 'confirm-text' }, '点“创建”后，按浏览器的提示用指纹、面容或设备锁屏密码完成。也可以选择存到手机或密码管理器里。'),
+    actions: [{ label: '取消' }, {
+      label: '创建', primary: true, onClick: async () => {
+        let cred;
+        try {
+          cred = await navigator.credentials.create({
+            publicKey: {
+              ...o, challenge: b64d(o.challenge), user: { ...o.user, id: b64d(o.user.id) },
+              excludeCredentials: (o.excludeCredentials || []).map(c => ({ ...c, id: b64d(c.id) })),
+            },
+          });
+        } catch (e) {
+          throw new Error(passkeyError(e, true));
+        }
+        const r = cred.response;
+        const pub = r.getPublicKey ? r.getPublicKey() : null;
+        if (!pub) throw new Error('浏览器没有给出这个通行密钥的公钥，可能是浏览器版本太旧，或密钥算法不受支持。');
+        const credential = {
+          id: b64e(cred.rawId), client_data: b64e(r.clientDataJSON), authenticator_data: b64e(r.getAuthenticatorData()),
+          public_key: b64e(pub), algorithm: r.getPublicKeyAlgorithm(),
+        };
+        if (r.getTransports) credential.transports = r.getTransports();
+        await api('POST', 'passkeys', { name, credential });
+        toast('通行密钥已添加');
+        reload(loadSecurity);
+      },
+    }],
+  });
+}
+function renamePasskey(p) {
+  const name = h('input', { type: 'text', maxlength: 40, required: true, value: p.name, autocomplete: 'off' });
+  openDialog({
+    title: '重命名通行密钥', body: field('名称', name),
+    actions: [{ label: '取消' }, {
+      label: '保存', primary: true, onClick: async () => {
+        await api('PATCH', `passkeys/${p.id}`, { name: name.value.trim() });
+        toast('已保存');
+        reload(loadSecurity);
+      },
+    }],
+  });
+  setTimeout(() => name.select(), 0);
+}
+function deletePasskey(p, current) {
+  confirmDialog({
+    title: '删除通行密钥', ok: '删除',
+    text: ['删除“', strong(p.name), '”后就不能再用它登录，用它登录的会话也会退出', current ? '，包括当前这个' : '',
+      '。设备或密码管理器里存的通行密钥不会跟着删除，可以在那里手动移除。'],
+    onOk: async () => {
+      await api('DELETE', `passkeys/${p.id}`);
+      if (current) { showLogin('通行密钥已删除，请重新登录。', true); return; }
+      toast('通行密钥已删除');
+      reload(loadSecurity);
+    },
+  });
 }
 
 /* ---------------- overview ---------------- */
@@ -832,11 +1211,11 @@ function qrMatrix(text) {
   return mods;
 }
 /* QR-END */
-function qrSVG(text, px = 176) {
+function qrSVG(text, px = 176, label = '下载链接二维码') {
   const m = qrMatrix(text), n = m.length + 8;
   let d = '';
   m.forEach((row, y) => row.forEach((on, x) => { if (on) d += 'M' + (x + 4) + ' ' + (y + 4) + 'h1v1h-1z'; }));
-  const svg = sv('svg', { class: 'qr', viewBox: '0 0 ' + n + ' ' + n, width: px, height: px, role: 'img', 'aria-label': '下载链接二维码', 'shape-rendering': 'crispEdges' });
+  const svg = sv('svg', { class: 'qr', viewBox: '0 0 ' + n + ' ' + n, width: px, height: px, role: 'img', 'aria-label': label, 'shape-rendering': 'crispEdges' });
   svg.append(sv('rect', { width: n, height: n, fill: '#fff' }), sv('path', { d, fill: '#000' }));
   return svg;
 }
