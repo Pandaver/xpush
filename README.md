@@ -202,7 +202,7 @@ nginx 的长连接超时**必须**调大到 7200 秒，否则手机只能频繁�
 
 **开着 Clash 等 VPN 有影响吗？** 没有。xpushd 用 root 权限绕过 VPN 直连服务器，域名也在实际网络上解析，不用在 Clash 里加直连规则。服务器只能通过 VPN 访问时，比如经 Tailscale 连家里的服务器，直连失败后会自动改走 VPN。
 
-**收不到通知？** 先在手机的 KernelSU 管理器 → 模块 → XPush → WebUI 看连接状态和日志；再看后台“最近推送”里的失败原因，最常见的是 `notifications_disabled`，即目标应用关了通知权限。
+**收不到通知？** 先在手机的 KernelSU 管理器 → 模块 → XPush → WebUI 看连接状态和日志；再看后台“记录”页里的失败原因，可以按状态筛出失败的推送，最常见的是 `notifications_disabled`，即目标应用关了通知权限。
 
 ## 从源码构建
 
