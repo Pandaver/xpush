@@ -33,7 +33,7 @@ body:
     id: version
     attributes:
       label: XPush 模块版本
-      placeholder: 例如：v0.5.0
+      placeholder: 例如：v0.6.0
     validations:
       required: true
   - type: dropdown
