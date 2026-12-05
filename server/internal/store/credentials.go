@@ -161,7 +161,7 @@ func (s *Store) UseToken(ctx context.Context, id, now int64) error {
 
 func (s *Store) Tokens(ctx context.Context, id int64, now time.Time) ([]Token, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.name,t.prefix,t.source,t.packages,t.expires_at,t.created_at,t.last_used_at,t.uses,t.revoked_at,
- count(h.seq),count(CASE WHEN h.acked IS NOT NULL AND h.result<>'' THEN 1 END)
+ count(h.seq) FILTER (WHERE h.recall_result<>'removed'),count(CASE WHEN h.acked IS NOT NULL AND h.result<>'' THEN 1 END)
  FROM api_tokens t LEFT JOIN history h ON h.token_id=t.id AND h.ts>=?
  WHERE (?=0 OR t.id=?) GROUP BY t.id ORDER BY t.revoked_at IS NOT NULL,t.created_at DESC,t.id DESC`, now.Add(-24*time.Hour).UnixMilli(), id, id)
 	if err != nil {

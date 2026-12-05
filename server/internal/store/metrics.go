@@ -29,6 +29,7 @@ type DeviceStatus struct {
 }
 
 type Stats struct {
+	Removed   int64            `json:"removed"`
 	Sent      int64            `json:"sent"`
 	Delivered int64            `json:"delivered"`
 	Failures  map[string]int64 `json:"failures"`
@@ -43,7 +44,8 @@ func (s *Store) Stats(ctx context.Context, now time.Time) (Stats, error) {
 	out := Stats{Failures: map[string]int64{}}
 	cutoff := now.Add(-24 * time.Hour).UnixMilli()
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM history WHERE ts>=?", cutoff).Scan(&out.Sent); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE recall_result<>'removed'),
+			count(*) FILTER (WHERE recall_result='removed') FROM history WHERE ts>=?`, cutoff).Scan(&out.Sent, &out.Removed); err != nil {
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT coalesce(result,''),count(*) FROM history WHERE acked>=? GROUP BY coalesce(result,'')", cutoff)

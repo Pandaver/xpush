@@ -87,7 +87,9 @@
 
 返回 `{"id":"<uuid>","seqs":{"mi14":12}}`。
 
-- `POST /api/cancel`：`{to, collapse_id, user_id?, device?}`，作为一条 `op=cancel` 的消息进入同一队列，手机端撤回对应通知。
+- `POST /api/cancel` 有两种形式：
+  - 按 id：`{"id":"<send 返回的 id>"}`，撤回那一条通知，返回 `{"id","devices":{"<设备>":"<结果>"}}`。每台设备分别判断：服务器还没开始把它写给手机 → 从队列删除，不发任何东西给手机（`removed`）；已经开始写给手机，不论是否已确认 → 排一条撤回指令（`recalled`）；原消息带 `collapse_id` 且之后有同一应用、同一 `collapse_id` 的新消息 → 不发撤回，免得删掉新通知（`replaced`）；从没送到过手机或手机报了错误 → 什么都不做（`not_delivered`）。“开始写给手机”以队列行上的已发出标记为准：服务端写出前先打标记，撤回的删除与打标记由 SQLite 写事务串行，二者只有一个成功。重复撤回返回相同结果，不重复发指令。超出 7 天历史保留期或令牌限定的应用不含该消息时返回 404 `unknown_id`。
+  - 按 collapse_id：`{to, collapse_id, user_id?, device?}`，删除队列里同 (device, to, collapse_id) 未送达的消息，并作为一条 `op=cancel` 的消息进入同一队列，手机端撤回对应通知。
 - `PUT /api/icons/{name}`：name 匹配 `^[a-zA-Z0-9._-]{1,64}$`；body 为 PNG，≤ 64 KiB，解析 PNG 头宽高 ≤ 512×512；存 sha256。
 - `GET /api/devices`：在线、connected_since、最后心跳时间、最近 24h 心跳次数与平均间隔、待送达数。
 - `GET /api/stats`：最近 24h 送达延迟（ack 时间 − 入库时间）p50/p95/max、发送数、送达数、手机端报告的失败原因计数。
@@ -104,7 +106,7 @@ JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答�
 |---|---|---|
 | C→S | `{"t":"hello","v":1,"epoch":"<上次记住的，可空>","ack":N}` | 连上后第一帧 |
 | S→C | `{"t":"hello_ok","epoch":"<当前>"}` | 必回。若客户端 epoch 非空且与当前不同，服务器忽略这次的 ack；客户端收到不同的 epoch 时把本地 ack 置 0 并记住新 epoch |
-| S→C | `{"t":"msg","seq":N,"ts":<ms>,"m":{…}}` | `m`：`op`（`post`/`cancel`）、`to`、`title`、`body`、`link`、`channel`、`importance`、`collapse_id`、`user_id`、`icon_sha`、`small_icon_sha`。hello_ok 之后按 seq 升序补发全部未确认消息，之后新消息立即下发 |
+| S→C | `{"t":"msg","seq":N,"ts":<ms>,"m":{…}}` | `m`：`op`（`post`/`cancel`）、`to`、`title`、`body`、`link`、`channel`、`importance`、`collapse_id`、`user_id`、`icon_sha`、`small_icon_sha`；按 id 撤回不带 `collapse_id` 的消息时，`cancel` 用 `ref` 给出原消息的 seq。hello_ok 之后按 seq 升序补发全部未确认消息，之后新消息立即下发 |
 | C→S | `{"t":"ack","seq":N,"err":"<可选>"}` | 累计确认 ≤N；`err` 只说明 seq N 的处理结果（如 `notifications_disabled`），记入统计 |
 | C→S | `{"t":"p"}` / S→C `{"t":"P"}` | 心跳 / 回应 |
 | C→S | `{"t":"icon","sha":"<64hex>"}` | 请求图标 |
@@ -212,13 +214,13 @@ log_level = "info"
 - 启动：保存原始 stdout 专用于协议输出（UTF-8，每行 flush），并把 `System.out` 重定向到 `System.err`；`Looper.prepareMainLooper()`、`ActivityThread.systemMain()`；stdin 读取放在后台线程，主线程 `Looper.loop()`。stdin EOF → 退出。
 - 协议：
   - `{"op":"post","seq":N,"m":{…},"icon_path":"…","small_icon_path":"…"}` → `{"seq":N,"ok":true}` / `{"seq":N,"ok":false,"err":"…","msg":"…"}`
-  - `{"op":"cancel","seq":N,"m":{"to","collapse_id","user_id"}}`、`{"op":"ping"}`
+  - `{"op":"cancel","seq":N,"m":{"to","collapse_id" 或 "ref","user_id"}}`、`{"op":"ping"}`
   - err 取值：`no_package`、`notifications_disabled`、`channel_disabled`、`bad_request`、`temporary`。
 - 发通知：
   - 上下文：系统 Context `createPackageContextAsUser(pkg, CONTEXT_IGNORE_SECURITY, UserHandle.of(user_id))`；uid 用 `getPackageUidAsUser`。按 (pkg, user) 缓存，附带 versionCode + lastUpdateTime，变化或出错时失效重建。
   - 检查：`areNotificationsEnabledForPackage(pkg, uid)` 为 false → `notifications_disabled`；目标渠道 importance 为 NONE → `channel_disabled`。
   - 渠道：id = `xpush_` + 渠道名 SHA-1 前 8 位 hex；`createNotificationChannelsForPackage` 每个 (pkg, user, 渠道) 只调一次（缓存失效后重调）。importance：high→HIGH，default→DEFAULT，low→LOW。
-  - tag / id：有 collapse_id → tag `xpush:c:<collapse_id>`、id 0；否则 tag `xpush`、id `seq & 0x7fffffff`。
+  - tag / id：有 collapse_id → tag `xpush:c:<collapse_id>`、id 0；否则 tag `xpush`、id `seq & 0x7fffffff`。撤回带 `ref` 时按同样的算法用 `ref` 算 id。
   - 发送：`enqueueNotificationWithTag(pkg, "android", tag, id, notification, user_id)`。
   - 点击（安全）：link 的 scheme 为 `file`/`content`/`intent`/`javascript`/`data`（不分大小写）时不用；否则 `Intent(ACTION_VIEW, uri).setPackage(pkg)` + `resolveActivity`，且解析到的 Activity **必须 exported 且无 permission**，否则回退到 `getLaunchIntentForPackage`；都没有就不设 contentIntent。`FLAG_ACTIVITY_NEW_TASK`，`PendingIntent.getActivity(目标包 Context, id 或 tag 哈希, intent, FLAG_IMMUTABLE|FLAG_UPDATE_CURRENT)`。
   - 内容：body 为空则不设正文和 BigTextStyle。`setAutoCancel(true)`、`setShowWhen(true)`。

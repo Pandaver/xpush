@@ -339,18 +339,19 @@ func (s *Server) putIcon(w http.ResponseWriter, r *http.Request, name string) {
 }
 
 type input struct {
-	To         string `json:"to"`
-	Title      string `json:"title"`
-	Body       string `json:"body"`
-	Link       string `json:"link"`
-	Icon       string `json:"icon"`
-	SmallIcon  string `json:"small_icon"`
-	Channel    string `json:"channel"`
-	Importance string `json:"importance"`
-	CollapseID string `json:"collapse_id"`
-	UserID     int    `json:"user_id"`
-	TTL        *int64 `json:"ttl"`
-	Device     string `json:"device"`
+	ID         *string `json:"id"`
+	To         *string `json:"to"`
+	Title      string  `json:"title"`
+	Body       string  `json:"body"`
+	Link       string  `json:"link"`
+	Icon       string  `json:"icon"`
+	SmallIcon  string  `json:"small_icon"`
+	Channel    string  `json:"channel"`
+	Importance string  `json:"importance"`
+	CollapseID *string `json:"collapse_id"`
+	UserID     int     `json:"user_id"`
+	TTL        *int64  `json:"ttl"`
+	Device     string  `json:"device"`
 }
 
 func multipartFields(data []byte, boundary string) (url.Values, error) {
@@ -428,10 +429,22 @@ func parseInput(w http.ResponseWriter, r *http.Request) (input, bool) {
 }
 
 func (in input) validate(cancel bool) string {
-	if !packageName.MatchString(in.To) {
+	if in.ID != nil {
+		if !cancel {
+			return "invalid_input"
+		}
+		if *in.ID == "" || in.To != nil || in.CollapseID != nil {
+			return "invalid_cancel"
+		}
+		return ""
+	}
+	if cancel && in.To == nil && in.CollapseID == nil {
+		return "invalid_cancel"
+	}
+	if in.To == nil || !packageName.MatchString(*in.To) {
 		return "invalid_to"
 	}
-	if utf8.RuneCountInString(in.CollapseID) > 64 || (cancel && in.CollapseID == "") {
+	if in.CollapseID != nil && utf8.RuneCountInString(*in.CollapseID) > 64 || cancel && (in.CollapseID == nil || *in.CollapseID == "") {
 		return "invalid_collapse_id"
 	}
 	if in.UserID < 0 || int64(in.UserID) > math.MaxInt32 {
@@ -466,7 +479,7 @@ func (in input) validate(cancel bool) string {
 func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool, auth store.TokenAuth) {
 	var in input
 	var ok bool
-	if auth.ID == 0 {
+	if strings.HasPrefix(r.URL.Path, "/admin/") {
 		ok = adminJSON(w, r, &in)
 	} else {
 		in, ok = parseInput(w, r)
@@ -478,9 +491,29 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool, au
 		fail(w, 400, reason)
 		return
 	}
+	if in.ID != nil {
+		res, err := s.db.Recall(r.Context(), *in.ID, auth, time.Now(), s.cfg.QueueLimit)
+		if errors.Is(err, sql.ErrNoRows) {
+			fail(w, 404, "unknown_id")
+			return
+		}
+		if err != nil {
+			s.dbError(w, err)
+			return
+		}
+		s.notifyEnqueued(res.Commands, "cancel")
+		if auth.ID == 0 {
+			s.log.Info("admin_cancel", "id", res.ID, "devices", len(res.Devices))
+		}
+		reply(w, 200, res)
+		return
+	}
 	ts := time.Now().UnixMilli()
 	ttl := int64(604800)
-	m := protocol.Message{Op: "cancel", To: in.To, CollapseID: in.CollapseID, UserID: in.UserID}
+	m := protocol.Message{Op: "cancel", To: *in.To, UserID: in.UserID}
+	if in.CollapseID != nil {
+		m.CollapseID = *in.CollapseID
+	}
 	if !cancel {
 		m.Op, m.Title, m.Body, m.Link = "post", in.Title, in.Body, in.Link
 		m.Channel, m.Importance = in.Channel, in.Importance
@@ -500,7 +533,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool, au
 		fail(w, 400, "invalid_ttl")
 		return
 	}
-	if len(auth.Packages) > 0 && !slices.Contains(auth.Packages, in.To) {
+	if len(auth.Packages) > 0 && !slices.Contains(auth.Packages, m.To) {
 		fail(w, 403, "package_not_allowed")
 		return
 	}
@@ -521,13 +554,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool, au
 		s.dbError(w, err)
 		return
 	}
-	s.logDrops(res.Dropped)
-	for id, seq := range res.Seqs {
-		s.log.Info("enqueued", "device", id, "seq", seq, "id", res.ID, "op", m.Op)
-		if sl := s.slot(id, false); sl != nil {
-			sl.notify()
-		}
-	}
+	s.notifyEnqueued(res, m.Op)
 	if auth.ID == 0 {
 		event := "admin_send"
 		if cancel {
@@ -536,6 +563,16 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, cancel bool, au
 		s.log.Info(event, "id", res.ID, "devices", len(res.Seqs))
 	}
 	reply(w, 200, res)
+}
+
+func (s *Server) notifyEnqueued(res store.Receipt, op string) {
+	s.logDrops(res.Dropped)
+	for id, seq := range res.Seqs {
+		s.log.Info("enqueued", "device", id, "seq", seq, "id", res.ID, "op", op)
+		if sl := s.slot(id, false); sl != nil {
+			sl.notify()
+		}
+	}
 }
 
 func (s *Server) logDrops(drops []store.Drop) {

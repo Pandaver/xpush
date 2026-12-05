@@ -33,13 +33,13 @@ func TestMigrateExistingDatabase(t *testing.T) {
 		t.Fatal("epoch lost")
 	}
 	var version, n int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
 		t.Fatal(version, err)
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM history JOIN queue USING(device,seq) WHERE history.pkg IS NULL AND history.token_id IS NULL AND queue.token_id IS NULL").Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if _, err = s.db.Exec("PRAGMA user_version=4"); err != nil {
+	if _, err = s.db.Exec("PRAGMA user_version=5"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

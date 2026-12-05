@@ -143,20 +143,24 @@ func (s *Store) EndSession(ctx context.Context, hash string) error {
 }
 
 type Hour struct {
+	Removed   int64 `json:"removed"`
 	T         int64 `json:"t"`
 	Sent      int64 `json:"sent"`
 	Delivered int64 `json:"delivered"`
 	Failed    int64 `json:"failed"`
 }
 type Recent struct {
-	Device  string  `json:"device"`
-	Seq     int64   `json:"seq"`
-	TS      int64   `json:"ts"`
-	Package *string `json:"pkg"`
-	Token   *string `json:"token"`
-	State   string  `json:"state"`
-	Result  string  `json:"result"`
-	Latency *int64  `json:"latency_ms"`
+	ID           *string `json:"id,omitempty"`
+	Op           *string `json:"op,omitempty"`
+	RecallResult string  `json:"recall_result"`
+	Device       string  `json:"device"`
+	Seq          int64   `json:"seq"`
+	TS           int64   `json:"ts"`
+	Package      *string `json:"pkg"`
+	Token        *string `json:"token"`
+	State        string  `json:"state"`
+	Result       string  `json:"result"`
+	Latency      *int64  `json:"latency_ms"`
 }
 
 func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, recent []Recent, size int64, err error) {
@@ -171,9 +175,9 @@ func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, rec
 		if err := tx.QueryRowContext(ctx, "SELECT page_count*page_size FROM pragma_page_count(), pragma_page_size()").Scan(&size); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT bucket,sum(sent),sum(delivered),sum(failed) FROM (
- SELECT (ts-?)/? AS bucket,count(*) AS sent,0 AS delivered,0 AS failed FROM history WHERE ts>=? AND ts<? GROUP BY bucket
- UNION ALL SELECT (acked-?)/? AS bucket,0,count(CASE WHEN coalesce(result,'')='' THEN 1 END),count(CASE WHEN result<>'' THEN 1 END)
+		rows, err := tx.QueryContext(ctx, `SELECT bucket,sum(sent),sum(delivered),sum(failed),sum(removed) FROM (
+ SELECT (ts-?)/? AS bucket,sum(recall_result<>'removed') AS sent,0 AS delivered,0 AS failed,sum(recall_result='removed') AS removed FROM history WHERE ts>=? AND ts<? GROUP BY bucket
+ UNION ALL SELECT (acked-?)/? AS bucket,0,count(CASE WHEN coalesce(result,'')='' THEN 1 END),count(CASE WHEN result<>'' THEN 1 END),0
  FROM history WHERE acked>=? AND acked<? GROUP BY bucket) GROUP BY bucket`, start, step, start, end, start, step, start, end)
 		if err != nil {
 			return err
@@ -182,7 +186,7 @@ func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, rec
 		for rows.Next() {
 			var idx int
 			var h Hour
-			if err := rows.Scan(&idx, &h.Sent, &h.Delivered, &h.Failed); err != nil {
+			if err := rows.Scan(&idx, &h.Sent, &h.Delivered, &h.Failed, &h.Removed); err != nil {
 				return err
 			}
 			if idx >= 0 && idx < len(hours) {
@@ -193,8 +197,9 @@ func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, rec
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		events, err := tx.QueryContext(ctx, `SELECT h.device,h.seq,h.ts,h.pkg,CASE WHEN h.token_id=0 THEN '后台' ELSE t.name END,
- CASE WHEN h.acked IS NOT NULL THEN CASE WHEN coalesce(h.result,'')='' THEN 'delivered' ELSE 'failed' END
+		events, err := tx.QueryContext(ctx, `SELECT h.message_id,h.op,h.recall_result,h.device,h.seq,h.ts,h.pkg,CASE WHEN h.token_id=0 THEN '后台' ELSE t.name END,
+ CASE WHEN h.recall_result IN ('removed','recalled') THEN 'recalled'
+ WHEN h.acked IS NOT NULL THEN CASE WHEN coalesce(h.result,'')='' THEN 'delivered' ELSE 'failed' END
  WHEN q.expires>? THEN 'pending' ELSE 'dropped' END,coalesce(h.result,''),
  CASE WHEN h.acked IS NOT NULL THEN max(0,h.acked-h.ts) END
  FROM history h LEFT JOIN queue q USING(device,seq) LEFT JOIN api_tokens t ON t.id=h.token_id
@@ -205,7 +210,7 @@ func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, rec
 		defer events.Close()
 		for events.Next() {
 			var r Recent
-			if err := events.Scan(&r.Device, &r.Seq, &r.TS, &r.Package, &r.Token, &r.State, &r.Result, &r.Latency); err != nil {
+			if err := events.Scan(&r.ID, &r.Op, &r.RecallResult, &r.Device, &r.Seq, &r.TS, &r.Package, &r.Token, &r.State, &r.Result, &r.Latency); err != nil {
 				return err
 			}
 			recent = append(recent, r)

@@ -91,7 +91,7 @@ IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose 
 
 容器未运行时，将管道中的 `docker compose exec -T xpush xpush-server hash-password` 换成 `docker compose run --rm -T xpush hash-password`。把输出放进 `data/config.toml` 顶部的 `admin_password_hash = '…'`，放在任何 `[[...]]` 段之前，然后运行 `docker compose restart xpush`。更换密码哈希并重启后，旧会话失效。
 
-升级时停服备份整个数据目录，再用新版镜像启动。服务会自动将 SQLite 库迁移到版本 3，并在每次启动时导入配置中尚未入库的凭据。数据库只保存 token 的 SHA-256 和供辨认的前六位。已有记录保留后台设置和作废状态。设备重置后，旧配置不会覆盖新凭据。在后台确认导入后，建议从配置中删除 `[[api_tokens]]` 和 `[[devices]]` 明文段。此后在后台创建、修改和作废凭据均即时生效。回退旧服务须恢复升级前的数据库备份。从 0.3.x 升级的注意事项见 [CHANGELOG](../CHANGELOG.md)。
+升级时停服备份整个数据目录，再用新版镜像启动。服务会自动把 SQLite 库迁移到当前版本，并在每次启动时导入配置中尚未入库的凭据。数据库只保存 token 的 SHA-256 和供辨认的前六位。已有记录保留后台设置和作废状态。设备重置后，旧配置不会覆盖新凭据。在后台确认导入后，建议从配置中删除 `[[api_tokens]]` 和 `[[devices]]` 明文段。此后在后台创建、修改和作废凭据均即时生效。回退旧服务须恢复升级前的数据库备份。从 0.3.x 升级的注意事项见 [CHANGELOG](../CHANGELOG.md)。
 
 ### 两步验证和通行密钥
 

@@ -140,7 +140,7 @@ func TestCollapseLimitExpiryAndRetention(t *testing.T) {
 	if _, err := s.Cleanup(ctx, now, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"SELECT count(*) FROM history WHERE ts<?", "SELECT count(*) FROM heartbeats WHERE ts<?"} {
+	for _, q := range []string{"SELECT count(*) FROM history WHERE ts<? AND device<>'long'", "SELECT count(*) FROM heartbeats WHERE ts<?"} {
 		var n int
 		if err := s.db.QueryRow(q, at).Scan(&n); err != nil || n != 0 {
 			t.Fatal(n, err)

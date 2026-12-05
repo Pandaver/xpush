@@ -26,7 +26,12 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
 
 也支持表单格式：`curl -H "Authorization: Bearer <API_TOKEN>" -d to=tv.danmaku.bili -d title=你好 "$XPUSH/api/send"`
 
-撤回：`POST /api/cancel`，`{"to":"…","collapse_id":"…"}`。
+撤回：`POST /api/cancel`，两种写法：
+
+- 按发送时返回的 `id`：`{"id":"…"}`。还没送到手机的直接从服务器删除，手机不会收到；已经送到的，手机会撤掉这条通知，离线的话上线后撤掉。返回每台设备的结果：`removed` 已从服务器删除，`recalled` 已向手机发撤回，`replaced` 已被同一 `collapse_id` 的新通知替换，`not_delivered` 没有送达过。发送后 7 天内都可以撤回。
+- 按 `collapse_id`：`{"to":"…","collapse_id":"…"}`，撤回这个应用下该 `collapse_id` 的通知。
+
+管理后台的“最近推送”里也可以直接撤回。
 上传图标：`curl -X PUT -H "Authorization: Bearer <API_TOKEN>" --data-binary @logo.png "$XPUSH/api/icons/<名字>"`（PNG ≤ 64 KiB、≤ 512×512）。
 查看状态：`GET /api/devices`、`GET /api/stats`（送达数、延迟、失败原因）。
 

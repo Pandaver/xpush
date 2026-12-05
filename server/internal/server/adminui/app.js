@@ -168,6 +168,7 @@ const ERR = {
   invalid_icon_name: '图标名只能包含字母、数字、. _ -，最长 64 位', unknown_icon: '图标不存在，请先上传', unknown_device: '设备不存在或已作废',
   no_devices: '还没有可用的设备，请先在“设备”页添加', invalid_png: '不是有效的 PNG，或宽高超过 512 像素', too_large: '文件太大，上限 64 KB',
   not_found: '要操作的对象不存在，可能已被删除', database_error: '服务器数据库出错，请稍后再试', invalid_body_size: '内容太长',
+  unknown_id: '找不到这条推送，记录可能已过期',
   code_required: '请输入两步验证码', bad_code: '验证码不对，或已经用过', invalid_secret: '密钥格式不正确，请关闭后重新开启',
   totp_enabled: '两步验证已经开启了', totp_disabled: '两步验证没有开启', passkey_needs_domain: '用 IP 地址打开后台时不能使用通行密钥',
   bad_challenge: '操作超时，请重试', bad_passkey: '通行密钥验证没有通过', passkey_exists: '这个通行密钥已经添加过了',
@@ -911,7 +912,7 @@ function renderOverview() {
   const pct = rate == null ? ['—', ''] : [rate === 1 ? '100' : (rate * 100).toFixed(1), '%'];
   return [
     h('div', { class: 'tiles' },
-      tile('24 小时发送', [fmtNum(st.sent), '条'], `送达 ${fmtNum(st.delivered)} · 失败 ${fmtNum(failed)}`),
+      tile('24 小时发送', [fmtNum(st.sent), '条'], `送达 ${fmtNum(st.delivered)} · 失败 ${fmtNum(failed)}` + (st.removed ? ` · 发送前撤回 ${fmtNum(st.removed)}` : '')),
       tile('送达率', pct, pending ? `${pending} 条等待送达` : '没有积压', pending ? 'warn' : ''),
       tile('送达延迟中位数', msParts(lat.p50), `p95 ${fmtMs(lat.p95)} · 最长 ${fmtMs(lat.max)}`),
       tile('设备在线', [String(online), `/ ${o.devices.length}`],
@@ -944,11 +945,33 @@ function devicesMini(devs) {
   return card;
 }
 function stateBadge(r, cancel) {
+  if (r.recall_result === 'replaced') return badge('', 'minus', '已被替换');
   switch (r.state) {
+    case 'recalled': return badge('', 'undo', '已撤回', recallText[r.recall_result]);
     case 'delivered': return badge('ok', 'check', `${cancel ? '已撤回' : '已送达'} · ${fmtMs(r.latency_ms)}`);
     case 'failed': return badge('bad', 'alert', resultText(r.result), r.result);
     case 'pending': return badge('warn', 'clock', '等待送达');
     default: return badge('', 'minus', '未送达', '已过期、被同一替换标识的新消息替换，或设备已作废');
+  }
+}
+const recallText = {
+  removed: '已从服务器删除，手机不会收到',
+  recalled: '已排入撤回指令，手机连接后执行',
+  replaced: '已被新通知替换，无需撤回',
+  not_delivered: '没有送达过，无需撤回',
+};
+async function recallPush(id, button) {
+  setBusy(button, true);
+  try {
+    const res = await api('POST', 'cancel', { id });
+    const counts = new Map();
+    for (const state of Object.values(res.devices)) counts.set(state, (counts.get(state) || 0) + 1);
+    toast([...counts].map(([state, n]) => `${n} 台设备：${recallText[state]}`).join('；'));
+    await reload(loadOverview);
+  } catch (e) {
+    toast(errText(e), 'bad');
+  } finally {
+    setBusy(button, false);
   }
 }
 function recentCard(items) {
@@ -962,7 +985,10 @@ function recentCard(items) {
     h('div', { class: 'feed-main' },
       r.pkg ? h('b', {}, appName(r.pkg)) : h('b', { class: 'none' }, '未记录应用'),
       h('small', {}, [r.pkg, r.token ? `来自 ${r.token}` : null, `${r.device} #${r.seq}`].filter(Boolean).join(' · '))),
-    stateBadge(r)))));
+    h('div', { class: 'feed-actions' }, stateBadge(r),
+      r.id && r.op === 'post' && !r.recall_result && btn('撤回', {
+        kind: 'sm', title: '撤回这条推送在所有目标设备上的通知', onClick: e => recallPush(r.id, e.currentTarget),
+      }))))));
   return card;
 }
 function failuresCard(f) {
@@ -1004,7 +1030,7 @@ function roundTop(x, y, w, hh, r) {
   return `M${x},${y + hh}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hh}Z`;
 }
 function chart24(series) {
-  const rows = series.map(d => ({ t: d.t, sent: d.sent, ok: d.delivered, fail: d.failed, other: Math.max(0, d.sent - d.delivered - d.failed) }));
+  const rows = series.map(d => ({ t: d.t, sent: d.sent, removed: d.removed, ok: d.delivered, fail: d.failed, other: Math.max(0, d.sent - d.delivered - d.failed) }));
   const total = sum(rows.map(r => r.sent));
   const sw = cls => h('i', { class: 'sw ' + cls });
   const plot = h('div', { class: 'chart-plot' });
@@ -1012,8 +1038,8 @@ function chart24(series) {
   const table = h('details', { class: 'chart-table', open: S.tableOpen, ontoggle: e => { S.tableOpen = e.currentTarget.open; } },
     h('summary', {}, icon('chevron', 14), '查看数据表'),
     h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
-      h('thead', {}, h('tr', {}, ['时段', '发送', '已送达', '失败', '未确认'].map(t => h('th', { scope: 'col' }, t)))),
-      h('tbody', {}, rows.slice().reverse().map(r => h('tr', {}, h('td', {}, hourRange(r.t)), h('td', {}, r.sent), h('td', {}, r.ok), h('td', {}, r.fail), h('td', {}, r.other)))))));
+      h('thead', {}, h('tr', {}, ['时段', '发送', '已送达', '失败', '未确认', '发送前撤回'].map(t => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, rows.slice().reverse().map(r => h('tr', {}, h('td', {}, hourRange(r.t)), h('td', {}, r.sent), h('td', {}, r.ok), h('td', {}, r.fail), h('td', {}, r.other), h('td', {}, r.removed)))))));
   const wrap = h('div', { class: 'chart' },
     h('div', { class: 'legend' }, h('span', {}, sw('sw-ok'), '已送达'), h('span', {}, sw('sw-fail'), '失败'), h('span', {}, sw('sw-other'), '未确认')),
     plot, tip, table);

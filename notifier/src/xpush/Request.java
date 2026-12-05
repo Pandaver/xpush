@@ -19,9 +19,14 @@ final class Request {
         user = (int) integer(m, "user_id", Integer.MAX_VALUE, true);
         String collapse = string(m, "collapse_id", "", 64);
         boolean post = op.equals("post");
-        if (!post && collapse.isEmpty()) throw new JSONException("Missing collapse_id");
+        long targetSeq = seq;
+        if (!post && collapse.isEmpty()) {
+            if (!m.has("ref")) throw new JSONException("Missing collapse_id or ref");
+            targetSeq = integer(m, "ref", Long.MAX_VALUE, false);
+            if (targetSeq == 0) throw new JSONException("ref must be positive");
+        }
         tag = collapse.isEmpty() ? "xpush" : "xpush:c:" + collapse;
-        id = collapse.isEmpty() ? (int) (seq & 0x7fffffffL) : 0;
+        id = collapse.isEmpty() ? (int) (targetSeq & 0x7fffffffL) : 0;
         requestCode = collapse.isEmpty() ? id : tag.hashCode();
         title = string(m, "title", "", 256);
         if (post && title.isEmpty()) throw new JSONException("Missing title");

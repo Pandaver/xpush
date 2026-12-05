@@ -18,6 +18,7 @@ type Message struct {
 	Channel      string `json:"channel,omitempty"`
 	Importance   string `json:"importance,omitempty"`
 	CollapseID   string `json:"collapse_id,omitempty"`
+	Ref          int64  `json:"ref,omitempty"`
 	UserID       int    `json:"user_id"`
 	IconSHA      string `json:"icon_sha,omitempty"`
 	SmallIconSHA string `json:"small_icon_sha,omitempty"`

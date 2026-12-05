@@ -192,47 +192,62 @@ func (s *Store) Enqueue(ctx context.Context, deviceID string, tokenID int64, m p
 			return err
 		}
 		for _, device := range targets {
-			var seq int64
-			err := tx.QueryRowContext(ctx, `INSERT INTO devices(id,seq) VALUES(?,1)
-				ON CONFLICT(id) DO UPDATE SET seq=seq+1 RETURNING seq`, device).Scan(&seq)
-			if err != nil {
+			if err := res.enqueueDevice(ctx, tx, device, tokenID, m, data, ts, expires, limit, true); err != nil {
 				return err
 			}
-			res.Seqs[device] = seq
-			expired, err := drop(ctx, tx, "expired", "DELETE FROM queue WHERE device=? AND expires<=?", device, ts)
-			if err != nil {
-				return err
-			}
-			res.Dropped = append(res.Dropped, expired...)
-			_, err = tx.ExecContext(ctx, "INSERT INTO history(device,seq,ts,pkg,token_id) VALUES(?,?,?,?,?)", device, seq, ts, m.To, tokenID)
-			if err != nil {
-				return err
-			}
-			if expires <= ts {
-				res.Dropped = append(res.Dropped, Drop{Device: device, Seq: seq, Reason: "expired"})
-				continue
-			}
-			if m.CollapseID != "" {
-				old, err := drop(ctx, tx, "collapsed", "DELETE FROM queue WHERE device=? AND pkg=? AND collapse_id=?", device, m.To, m.CollapseID)
-				if err != nil {
-					return err
-				}
-				res.Dropped = append(res.Dropped, old...)
-			}
-			_, err = tx.ExecContext(ctx, "INSERT INTO queue(device,seq,ts,expires,pkg,collapse_id,message,token_id) VALUES(?,?,?,?,?,?,?,?)", device, seq, ts, expires, m.To, m.CollapseID, data, tokenID)
-			if err != nil {
-				return err
-			}
-			old, err := drop(ctx, tx, "queue_limit", `DELETE FROM queue WHERE device=? AND seq IN
-				(SELECT seq FROM queue WHERE device=? ORDER BY seq DESC LIMIT -1 OFFSET ?)`, device, device, limit)
-			if err != nil {
-				return err
-			}
-			res.Dropped = append(res.Dropped, old...)
 		}
 		return nil
 	})
 	return res, err
+}
+
+func (res *Receipt) enqueueDevice(ctx context.Context, tx *sql.Tx, device string, tokenID int64, m protocol.Message, data []byte, ts, expires int64, limit int, collapse bool) error {
+	var seq int64
+	err := tx.QueryRowContext(ctx, `INSERT INTO devices(id,seq) VALUES(?,1)
+		ON CONFLICT(id) DO UPDATE SET seq=seq+1 RETURNING seq`, device).Scan(&seq)
+	if err != nil {
+		return err
+	}
+	res.Seqs[device] = seq
+	expired, err := drop(ctx, tx, "expired", "DELETE FROM queue WHERE device=? AND expires<=?", device, ts)
+	if err != nil {
+		return err
+	}
+	res.Dropped = append(res.Dropped, expired...)
+	_, err = tx.ExecContext(ctx, `INSERT INTO history(device,seq,ts,pkg,token_id,message_id,op,collapse_id,user_id)
+		VALUES(?,?,?,?,?,?,?,?,?)`, device, seq, ts, m.To, tokenID, res.ID, m.Op, m.CollapseID, m.UserID)
+	if err != nil {
+		return err
+	}
+	if expires <= ts {
+		res.Dropped = append(res.Dropped, Drop{Device: device, Seq: seq, Reason: "expired"})
+		return nil
+	}
+	if collapse && m.CollapseID != "" {
+		old, err := drop(ctx, tx, "collapsed", "DELETE FROM queue WHERE device=? AND pkg=? AND collapse_id=?", device, m.To, m.CollapseID)
+		if err != nil {
+			return err
+		}
+		res.Dropped = append(res.Dropped, old...)
+		// Distinguish posts displaced by this key from unrelated expiry or eviction.
+		for _, d := range old {
+			if _, err := tx.ExecContext(ctx, "UPDATE history SET collapsed=1 WHERE device=? AND seq=?", d.Device, d.Seq); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO queue(device,seq,ts,expires,pkg,collapse_id,message,token_id) VALUES(?,?,?,?,?,?,?,?)", device, seq, ts, expires, m.To, m.CollapseID, data, tokenID)
+	if err != nil {
+		return err
+	}
+	old, err := drop(ctx, tx, "queue_limit", `DELETE FROM queue WHERE device=? AND seq IN
+		(SELECT seq FROM queue WHERE device=? ORDER BY seq DESC LIMIT -1 OFFSET ?)`, device, device, limit)
+	if err != nil {
+		return err
+	}
+	res.Dropped = append(res.Dropped, old...)
+
+	return nil
 }
 
 func (s *Store) Next(ctx context.Context, device string, after, now int64) (protocol.Delivery, []Drop, error) {
@@ -282,14 +297,14 @@ func (s *Store) ack(ctx context.Context, device string, seq int64, result string
 		if (!resume && seq > high) || seq < 0 {
 			return ErrFutureAck
 		}
-		// Pending messages can outlive the history retention period.
+		// A pre-v3 queue row may have already lost its history before migration.
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO history(device,seq,ts,pkg,token_id)
 			SELECT device,seq,ts,pkg,token_id FROM queue WHERE device=? AND seq<=?`, device, seq); err != nil {
 			return err
 		}
 		// Only the explicit endpoint of an ack can confirm an already dropped row.
 		rows, err := tx.QueryContext(ctx, `UPDATE history SET acked=?, result=CASE WHEN seq=? THEN ? ELSE '' END
-			WHERE device=? AND acked IS NULL AND seq IN
+			WHERE device=? AND acked IS NULL AND recall_result<>'removed' AND seq IN
 			(SELECT seq FROM queue WHERE device=? AND seq<=? UNION ALL SELECT ?)
 			RETURNING seq, max(0,acked-ts),result`, now, seq, result, device, device, seq, seq)
 		if err != nil {
@@ -321,7 +336,12 @@ func (s *Store) Cleanup(ctx context.Context, now time.Time, pwTag string) ([]Dro
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM history WHERE coalesce(acked,ts) < ?", cutoff); err != nil {
+		// Keep a broadcast's full device result while any sibling is retained or pending.
+		if _, err = tx.ExecContext(ctx, `DELETE FROM history WHERE max(coalesce(acked,ts),coalesce(recalled_at,ts)) < ?
+			AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.device=history.device AND q.seq=history.seq)
+			AND NOT EXISTS (SELECT 1 FROM history peer LEFT JOIN queue q USING(device,seq)
+				WHERE peer.message_id=history.message_id AND
+				(q.seq IS NOT NULL OR max(coalesce(peer.acked,peer.ts),coalesce(peer.recalled_at,peer.ts))>=?))`, cutoff, cutoff); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM admin_sessions WHERE expires_at<=? OR pw_tag<>?", now.UnixMilli(), pwTag); err != nil {

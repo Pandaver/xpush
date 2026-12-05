@@ -226,12 +226,29 @@ func (s *Server) deliver(ss *session) error {
 		if err != nil {
 			return errStorage
 		}
-		if err = ss.write(msg); err != nil {
+		written, err := s.writeDelivery(ss, msg)
+		if err != nil {
 			return err
 		}
-		after = msg.Seq
-		s.log.Info("dispatched", "device", ss.device, "connection_id", ss.id, "seq", after)
+		if written {
+			after = msg.Seq
+		}
 	}
+}
+
+func (s *Server) writeDelivery(ss *session, msg protocol.Delivery) (bool, error) {
+	marked, err := s.db.MarkDispatched(ss.ctx, ss.device, msg.Seq, time.Now().UnixMilli())
+	if err != nil {
+		return false, errStorage
+	}
+	if !marked {
+		return false, nil
+	}
+	if err := ss.write(msg); err != nil {
+		return false, err
+	}
+	s.log.Info("dispatched", "device", ss.device, "connection_id", ss.id, "seq", msg.Seq)
+	return true, nil
 }
 
 func (s *Server) handle(sl *slot, ss *session, req protocol.Request, idle time.Duration) error {

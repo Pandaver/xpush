@@ -23,36 +23,33 @@ func (s *Store) migrate() error {
 		if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version > 3 {
+		if version > 4 {
 			return fmt.Errorf("unsupported database version %d", version)
 		}
-		if version == 3 {
+		if version == 4 {
 			return nil
 		}
 		if _, err := tx.Exec(schema); err != nil {
 			return err
 		}
-		if version < 2 {
-			if err := migrateCredentials(tx); err != nil {
-				return err
+		// Each step upgrades from the version before it, in the order the features shipped.
+		for _, step := range []struct {
+			version int
+			apply   func(*sql.Tx) error
+		}{{2, migrateCredentials}, {3, migrateAdminSecurity}, {4, migrateRecall}} {
+			if version < step.version {
+				if err := step.apply(tx); err != nil {
+					return err
+				}
 			}
 		}
-		_, err := tx.Exec(`CREATE TABLE admin_recovery_codes(hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
-CREATE TABLE admin_passkeys(id INTEGER PRIMARY KEY AUTOINCREMENT, credential_id BLOB NOT NULL UNIQUE, rp_id TEXT NOT NULL,
- public_key BLOB NOT NULL, algorithm INTEGER NOT NULL, sign_count INTEGER NOT NULL, backup_eligible INTEGER NOT NULL,
- transports TEXT NOT NULL DEFAULT '[]', name TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER);
-ALTER TABLE admin_sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'password';
-ALTER TABLE admin_sessions ADD COLUMN passkey_id INTEGER;
-PRAGMA user_version=3;`)
+		_, err := tx.Exec("PRAGMA user_version=4")
 		return err
 	})
 }
 
-func migrateCredentials(tx *sql.Tx) error {
-	if _, err := tx.Exec(credentialsSchema); err != nil {
-		return err
-	}
-	for _, col := range []struct{ table, name, kind string }{{"history", "pkg", "TEXT"}, {"history", "token_id", "INTEGER"}, {"queue", "token_id", "INTEGER"}} {
+func addColumns(tx *sql.Tx, cols []struct{ table, name, kind string }) error {
+	for _, col := range cols {
 		var exists bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", col.table, col.name).Scan(&exists); err != nil {
 			return err
@@ -64,4 +61,49 @@ func migrateCredentials(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func migrateCredentials(tx *sql.Tx) error {
+	if _, err := tx.Exec(credentialsSchema); err != nil {
+		return err
+	}
+	return addColumns(tx, []struct{ table, name, kind string }{
+		{"history", "pkg", "TEXT"}, {"history", "token_id", "INTEGER"}, {"queue", "token_id", "INTEGER"},
+	})
+}
+
+// Version 3: admin two-step verification and passkeys.
+func migrateAdminSecurity(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE admin_recovery_codes(hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+CREATE TABLE admin_passkeys(id INTEGER PRIMARY KEY AUTOINCREMENT, credential_id BLOB NOT NULL UNIQUE, rp_id TEXT NOT NULL,
+ public_key BLOB NOT NULL, algorithm INTEGER NOT NULL, sign_count INTEGER NOT NULL, backup_eligible INTEGER NOT NULL,
+ transports TEXT NOT NULL DEFAULT '[]', name TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER);
+ALTER TABLE admin_sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'password';
+ALTER TABLE admin_sessions ADD COLUMN passkey_id INTEGER;`)
+	return err
+}
+
+// Version 4: recall by message id.
+func migrateRecall(tx *sql.Tx) error {
+	if err := addColumns(tx, []struct{ table, name, kind string }{
+		{"history", "message_id", "TEXT"}, {"history", "op", "TEXT"},
+		{"history", "collapse_id", "TEXT NOT NULL DEFAULT ''"}, {"history", "user_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"history", "collapsed", "INTEGER NOT NULL DEFAULT 0"}, {"history", "replaced", "INTEGER NOT NULL DEFAULT 0"},
+		{"history", "recall_result", "TEXT NOT NULL DEFAULT ''"}, {"history", "recalled_at", "INTEGER"},
+		{"history", "dispatched", "INTEGER NOT NULL DEFAULT 0"}, {"queue", "dispatched", "INTEGER NOT NULL DEFAULT 0"},
+	}); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`
+CREATE INDEX history_message ON history(message_id);
+CREATE INDEX history_collapse ON history(device,pkg,collapse_id,seq) WHERE op='post' AND collapse_id<>'';
+CREATE TRIGGER queue_dispatched AFTER UPDATE OF dispatched ON queue WHEN OLD.dispatched=0 AND NEW.dispatched=1
+BEGIN UPDATE history SET dispatched=1 WHERE device=NEW.device AND seq=NEW.seq; END;
+CREATE TRIGGER retain_replacement BEFORE DELETE ON history
+WHEN OLD.op='post' AND OLD.collapse_id<>'' AND (OLD.dispatched OR OLD.acked IS NOT NULL) AND coalesce(OLD.result,'')=''
+BEGIN
+ UPDATE history SET replaced=1 WHERE device=OLD.device AND pkg=OLD.pkg
+ AND collapse_id=OLD.collapse_id AND collapse_id<>'' AND op='post' AND seq<OLD.seq AND replaced=0 AND recall_result='';
+END;`)
+	return err
 }
