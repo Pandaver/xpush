@@ -4,7 +4,7 @@ use std::{
     ffi::{CStr, CString},
     io,
     mem::{size_of, zeroed},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     os::fd::{AsRawFd, OwnedFd},
 };
 use tokio::{io::unix::AsyncFd, sync::broadcast};
@@ -209,12 +209,42 @@ impl NetworkInfo {
 }
 pub trait Identify {
     fn identify(&self, addr: IpAddr) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>>;
+    /// Network a new connection to the first reachable target would take now, normally
+    /// Android's default network; `None` when no target is reachable.
+    fn route(&self, targets: Vec<SocketAddr>) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>>;
 }
 pub struct Routes;
 impl Identify for Routes {
     fn identify(&self, addr: IpAddr) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>> {
         Box::pin(short(2, identify(addr)))
     }
+    fn route(&self, targets: Vec<SocketAddr>) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>> {
+        Box::pin(async move {
+            for target in targets {
+                match source(target) {
+                    Ok(addr) => return short(2, identify(addr)).await,
+                    Err(e)
+                        if matches!(
+                            e.raw_os_error(),
+                            Some(libc::ENETUNREACH | libc::EHOSTUNREACH | libc::EADDRNOTAVAIL)
+                        ) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(None)
+        })
+    }
+}
+/// Source address the kernel picks for `target`. Connecting a UDP socket sends nothing; bionic
+/// marks it through netd exactly like the TCP connect that would follow, the same short step.
+pub(crate) fn source(target: SocketAddr) -> io::Result<IpAddr> {
+    let any = match target {
+        SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+    };
+    let socket = UdpSocket::bind(any)?;
+    socket.connect(target)?;
+    Ok(socket.local_addr()?.ip())
 }
 async fn identify(addr: IpAddr) -> io::Result<Option<NetworkInfo>> {
     let addresses = Netlink::dump(22, 8).await?;

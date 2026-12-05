@@ -1,5 +1,5 @@
 use crate::{
-    clock::{optional, short, wall, wall_ms, Clock},
+    clock::{optional, short, wall, wall_ms, Clock, LocalFuture},
     delivery::{Command, Delivery, Link, Outcome, Progress},
     heartbeat::{Backoff, Heartbeat, Ping},
     log::Log,
@@ -42,6 +42,16 @@ use tokio_tungstenite::{
 mod tests;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Probe = LocalFuture<'static, io::Result<Option<NetworkInfo>>>;
+/// How long another network must stay the default before the connection follows it.
+const SWITCH_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
+/// A pending move to the default network, keeping the device awake until it is decided.
+struct Follow {
+    index: u32,
+    due: Instant,
+    failures: u8,
+    _awake: Guard,
+}
 #[derive(Debug)]
 struct AuthDenied(u16);
 impl fmt::Display for AuthDenied {
@@ -56,6 +66,7 @@ enum Disconnect {
     PongTimeout,
     AddressRemoved,
     Replay,
+    Switch,
 }
 impl From<io::Error> for Disconnect {
     fn from(e: io::Error) -> Self {
@@ -69,6 +80,7 @@ impl fmt::Display for Disconnect {
             Self::PongTimeout => f.write_str("pong timeout"),
             Self::AddressRemoved => f.write_str("local address removed"),
             Self::Replay => f.write_str("continuing bounded replay"),
+            Self::Switch => f.write_str("moving to the default network"),
         }
     }
 }
@@ -123,11 +135,8 @@ fn sockopts(tcp: &TcpStream) -> io::Result<()> {
         )
     })
 }
-async fn connect(
-    c: &Config,
-    connector: &Connector,
-    monitor: &dyn Monitor,
-) -> io::Result<(Ws, IpAddr)> {
+/// Server host and port from the URL, the host without the brackets of an IPv6 literal.
+fn endpoint(c: &Config) -> io::Result<(String, u16)> {
     let uri: Uri = c
         .server
         .parse()
@@ -137,18 +146,25 @@ async fn connect(
     } else {
         443
     });
-    let addrs = short(
-        5,
-        resolve(
-            uri.host().ok_or_else(|| io::Error::other("missing host"))?,
-            port,
-        ),
-    )
-    .await?;
+    let host = uri.host().ok_or_else(|| io::Error::other("missing host"))?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    Ok((host.to_owned(), port))
+}
+async fn connect(
+    c: &Config,
+    connector: &Connector,
+    monitor: &dyn Monitor,
+) -> io::Result<(Ws, IpAddr, SocketAddr)> {
+    let (host, port) = endpoint(c)?;
+    let addrs = short(5, resolve(&host, port)).await?;
     let tcp = short(5, TcpStream::connect(&addrs[..])).await?;
     sockopts(&tcp)?;
     monitor.watch(tcp.as_raw_fd())?;
     let addr = tcp.local_addr()?.ip();
+    let peer = tcp.peer_addr()?;
     let mut req = c
         .server
         .as_str()
@@ -174,7 +190,7 @@ async fn connect(
             })
     })
     .await?;
-    Ok((ws, addr))
+    Ok((ws, addr, peer))
 }
 async fn send(ws: &mut Ws, frame: Outgoing<'_>) -> io::Result<()> {
     short(10, async {
@@ -275,16 +291,16 @@ impl Engine {
                 let _guard = self.locks.guard();
                 let transport = short(20, connect(&self.config, &connector, &*self.monitor)).await;
                 match transport {
-                    Ok((mut ws, addr)) => {
+                    Ok((mut ws, addr, peer)) => {
                         let _hello_guard = self.locks.guard();
                         short(10, hello(&mut ws, &self.store))
                             .await
-                            .map(|epoch| (ws, addr, epoch))
+                            .map(|epoch| (ws, addr, peer, epoch))
                     }
                     Err(e) => Err(e),
                 }
             };
-            let (ws, addr, epoch) = match connected {
+            let (ws, addr, peer, epoch) = match connected {
                 Ok(v) => v,
                 Err(e) => {
                     hb.connect_failed();
@@ -336,7 +352,14 @@ impl Engine {
             drop(_guard);
             backoff.failures = 0;
             let result = self
-                .online(ws, addr, &mut network, &mut hb, &epoch, receipt.clone())
+                .online(
+                    ws,
+                    (addr, peer),
+                    &mut network,
+                    &mut hb,
+                    &epoch,
+                    receipt.clone(),
+                )
                 .await;
             self.delivery.link.replace(None);
             {
@@ -350,14 +373,21 @@ impl Engine {
                 return Err(e);
             }
             let timeout = matches!(error, Disconnect::PongTimeout);
-            let reroute = matches!(error, Disconnect::AddressRemoved | Disconnect::Replay);
+            let reroute = matches!(
+                error,
+                Disconnect::AddressRemoved | Disconnect::Replay | Disconnect::Switch
+            );
             let ping_failed = hb.pending.is_some();
             if timeout {
                 self.stats.borrow_mut().pong_timeouts += 1;
             }
             hb.lost(self.clock.now(), wall(), !reroute);
             self.sync(&hb)?;
-            report(&self.stats, &self.log, &error.to_string());
+            if matches!(error, Disconnect::Switch) {
+                self.log.write("info", &error.to_string());
+            } else {
+                report(&self.stats, &self.log, &error.to_string());
+            }
             if ping_failed || reroute {
                 backoff.expedite(self.clock.now(), true);
             } else {
@@ -365,10 +395,25 @@ impl Engine {
             }
         }
     }
+    /// Network a new connection to the server would take now, normally Android's default.
+    fn probe(&self, peer: SocketAddr) -> Probe {
+        let routes = self.routes.clone();
+        let config = self.config.clone();
+        Box::pin(async move {
+            if let Some(n) = routes.route(vec![peer]).await? {
+                return Ok(Some(n));
+            }
+            // The default network lacks the peer's address family. Only addresses a reconnect
+            // could use count: a name may resolve to another family, a literal stays itself.
+            let (host, port) = endpoint(&config)?;
+            routes.route(short(5, resolve(&host, port)).await?).await
+        })
+    }
     async fn online(
         &mut self,
         mut ws: Ws,
-        addr: IpAddr,
+        // Local address and server address of this connection.
+        (addr, peer): (IpAddr, SocketAddr),
         net: &mut NetworkInfo,
         hb: &mut Heartbeat,
         epoch: &str,
@@ -388,6 +433,11 @@ impl Engine {
         ));
         let mut icons: HashMap<String, Vec<oneshot::Sender<Option<String>>>> = HashMap::new();
         let mut pong: Option<(Instant, Guard)> = None;
+        // Following the default network: one lookup in flight, whether the network changed
+        // again while it ran, and the move it may lead to.
+        let mut probe: Option<Probe> = None;
+        let mut again = false;
+        let mut follow: Option<Follow> = None;
         let mut outstanding = 0usize;
         let mut replay_tail = false;
         loop {
@@ -396,7 +446,14 @@ impl Engine {
                 Frame(Message),
                 Alarm,
                 Network(Event),
+                Probe(io::Result<Option<NetworkInfo>>),
+                Follow,
             }
+            // A due move waits for the outstanding ping, so its outcome stays with this network.
+            let follow_due = follow
+                .as_ref()
+                .filter(|_| pong.is_none() && probe.is_none())
+                .map(|f| f.due);
             let ready = tokio::select! {
                 biased;
                 _ = optional(pong.as_ref().map(|(at, _)| tokio::time::sleep_until(*at))) => {
@@ -405,6 +462,8 @@ impl Engine {
                 result = &mut worker => return result.map_err(Into::into),
                 cmd = commands.recv() => Ready::Command(cmd.ok_or_else(|| io::Error::other("delivery stopped"))?),
                 frame = read(&mut ws) => Ready::Frame(frame?),
+                result = optional(probe.as_mut()) => Ready::Probe(result),
+                _ = optional(follow_due.map(tokio::time::sleep_until)) => Ready::Follow,
                 event = net_event(&mut self.events) => Ready::Network(event),
                 _ = optional(hb.deadline(self.clock.now()).map(|due| self.clock.until(due))) => Ready::Alarm,
             };
@@ -506,6 +565,48 @@ impl Engine {
                     }
                 }
                 Ready::Alarm => {}
+                // Confirm the default network before moving.
+                Ready::Follow => probe = Some(self.probe(peer)),
+                Ready::Probe(_) if std::mem::take(&mut again) => {
+                    // The network changed while this lookup ran; only a fresh answer counts.
+                    probe = Some(self.probe(peer));
+                }
+                Ready::Probe(result) => {
+                    probe = None;
+                    match result {
+                        Ok(Some(n)) if net.index != 0 && n.index != 0 && n.index != net.index => {
+                            if follow.as_ref().is_some_and(|f| f.index == n.index) {
+                                let f = follow.as_mut().unwrap();
+                                f.failures = 0;
+                                if pong.is_none() && Instant::now() >= f.due {
+                                    return Err(Disconnect::Switch);
+                                }
+                            } else {
+                                follow = Some(Follow {
+                                    index: n.index,
+                                    due: Instant::now() + SWITCH_SETTLE,
+                                    failures: 0,
+                                    _awake: self.locks.guard(),
+                                });
+                            }
+                        }
+                        // Back on this connection's network, or nothing reaches the server.
+                        Ok(_) => follow = None,
+                        Err(e) => {
+                            self.log.write("warn", &format!("route lookup: {e}"));
+                            // A pending move survives a few failed lookups, then waits for the
+                            // next network change.
+                            let give_up = follow.as_mut().is_some_and(|f| {
+                                f.failures += 1;
+                                f.due = Instant::now() + SWITCH_SETTLE;
+                                f.failures > 3
+                            });
+                            if give_up {
+                                follow = None;
+                            }
+                        }
+                    }
+                }
                 Ready::Network(Event::Radio(id)) => {
                     if net.matches(id) {
                         self.stats.borrow_mut().radio.matched += 1;
@@ -530,6 +631,13 @@ impl Engine {
                             *net = n;
                         }
                         Err(e) => report(&self.stats, &self.log, &format!("netlink refresh: {e}")),
+                    }
+                    // The address can outlive its network's turn as default: Android may keep
+                    // cellular up after Wi-Fi returns. Check where a new connection would go.
+                    if probe.is_some() {
+                        again = true;
+                    } else {
+                        probe = Some(self.probe(peer));
                     }
                 }
             }

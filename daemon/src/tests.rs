@@ -8,7 +8,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     fs, io,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     os::fd::RawFd,
     path::{Path, PathBuf},
     rc::Rc,
@@ -93,6 +93,47 @@ impl netmon::Identify for FakeNet {
                 labels: BTreeMap::from([(115, 5), (118, 4)]),
             }))
         })
+    }
+    fn route(
+        &self,
+        targets: Vec<SocketAddr>,
+    ) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
+        self.identify(targets[0].ip())
+    }
+}
+/// Reports the connection on `current` while new connections would take `default`, or reach
+/// nothing when `reachable` is false.
+struct SwitchNet {
+    current: Cell<u32>,
+    default: Cell<u32>,
+    reachable: Cell<bool>,
+    probes: Cell<usize>,
+}
+fn network(index: u32) -> netmon::NetworkInfo {
+    let (key, iface) = if index == 24 {
+        ("wifi:aa", "wlan0")
+    } else {
+        ("mobile", "rmnet_data2")
+    };
+    netmon::NetworkInfo {
+        key: key.into(),
+        iface: iface.into(),
+        index,
+        labels: BTreeMap::new(),
+    }
+}
+impl netmon::Identify for SwitchNet {
+    fn identify(&self, _: IpAddr) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
+        let n = network(self.current.get());
+        Box::pin(async move { Ok(Some(n)) })
+    }
+    fn route(
+        &self,
+        _: Vec<SocketAddr>,
+    ) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
+        self.probes.set(self.probes.get() + 1);
+        let n = self.reachable.get().then(|| network(self.default.get()));
+        Box::pin(async move { Ok(n) })
     }
 }
 impl wakeup_thread::Monitor for FakeNet {
@@ -361,6 +402,106 @@ async fn replay_scenario() {
             .ack,
         5
     );
+    task.abort();
+}
+#[tokio::test(flavor = "current_thread")]
+async fn connection_follows_the_default_network_once_it_settles() {
+    tokio::task::LocalSet::new()
+        .run_until(timeout(Duration::from_secs(20), switch_scenario()))
+        .await
+        .unwrap();
+}
+async fn no_connection(server: &TcpListener, ms: u64) {
+    assert!(timeout(Duration::from_millis(ms), server.accept())
+        .await
+        .is_err());
+}
+async fn switch_scenario() {
+    let dir = Temp::new();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = "switch".to_string();
+    let clock = Manual::new();
+    let delivery = delivery(&dir.0, clock.clone(), Rc::new(FakePost::default()));
+    let config = Rc::new(state::Config {
+        server: format!("ws://{}/ws", server.local_addr().unwrap()),
+        token: token.clone(),
+        ..Default::default()
+    });
+    let stats = state::Status::new(config.server.clone(), "boottime", Default::default());
+    let net = Rc::new(SwitchNet {
+        current: Cell::new(19),
+        default: Cell::new(19),
+        reachable: Cell::new(true),
+        probes: Cell::new(0),
+    });
+    let (events, rx) = broadcast::channel(32);
+    let engine = conn::Engine {
+        config,
+        clock: clock.clone(),
+        locks: delivery.locks.clone(),
+        monitor: Rc::new(FakeNet),
+        routes: net.clone(),
+        events: rx,
+        delivery: delivery.clone(),
+        store: Rc::new(state::Store::open(&dir.0, 0).unwrap()),
+        stats: stats.clone(),
+        log: delivery.log.clone(),
+    };
+    let task = tokio::task::spawn_local(engine.run());
+    let mut first = accept(&server, &token).await;
+    recv(&mut first).await;
+    send(&mut first, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(|| stats.borrow().connected).await;
+    clock.set(10_000);
+    // A change that keeps the default network leaves the connection alone.
+    events.send(netmon::Event::Rules).unwrap();
+    no_connection(&server, 300).await;
+
+    // Wi-Fi becomes the default while cellular stays up, but flaps back within the settle time.
+    net.default.set(24);
+    events.send(netmon::Event::Change).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    net.default.set(19);
+    events.send(netmon::Event::Change).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    net.default.set(24);
+    events.send(netmon::Event::Change).unwrap();
+    let settled = std::time::Instant::now();
+    // The first deadline has passed; only the last change counts.
+    no_connection(&server, 120).await;
+    let mut second = accept(&server, &token).await;
+    assert!(settled.elapsed() >= Duration::from_millis(190));
+    recv(&mut second).await;
+    net.current.set(24);
+    send(&mut second, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(|| stats.borrow().connected && stats.borrow().net_key == "wifi:aa").await;
+
+    // A due move waits for the outstanding ping instead of charging it to Wi-Fi.
+    clock.set(250_000);
+    assert_eq!(recv(&mut second).await, json!({"t":"p"}));
+    net.default.set(19);
+    events.send(netmon::Event::Change).unwrap();
+    let before = net.probes.get();
+    no_connection(&server, 500).await;
+    // Waiting costs no lookups.
+    assert!(net.probes.get() - before <= 1);
+    send(&mut second, json!({"t":"P"})).await;
+    let mut third = accept(&server, &token).await;
+    recv(&mut third).await;
+    send(&mut third, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(|| stats.borrow().connected && stats.borrow().reconnects == 2).await;
+
+    // The default network cannot reach this literal address: keep the working connection.
+    net.reachable.set(false);
+    events.send(netmon::Event::Change).unwrap();
+    no_connection(&server, 500).await;
+
+    let s = stats.borrow();
+    assert_eq!((s.reconnects, s.pong_timeouts), (2, 0));
+    assert_eq!(s.last_error, None);
+    assert_eq!(s.ping_backstop, 1);
+    drop(s);
+    drop((first, second));
     task.abort();
 }
 #[tokio::test(flavor = "current_thread")]
