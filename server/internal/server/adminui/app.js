@@ -412,6 +412,10 @@ function showSetup(code, data) {
   S.setupTimer = setInterval(tick, 15000);
 }
 function showApp() {
+  // A password typed before switching to a passkey must not wait in the hidden form.
+  $('login-pw').value = '';
+  $('code-input').value = '';
+  S.pendingPw = '';
   $('login').hidden = true;
   $('app').hidden = false;
   $('ver').textContent = `管理后台 · v${S.server.version}`;
@@ -703,19 +707,22 @@ function passkeyRow(p, s) {
 async function enableTotp() {
   let sec;
   try { sec = await api('POST', 'totp/secret'); } catch (e) { toast(errText(e), 'bad'); return; }
+  if ($('app').hidden) return;
   const code = h('input', { type: 'text', class: 'mono', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 7, required: true, spellcheck: 'false' });
   const pw = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
   const key = codeBox(sec.secret.replace(/(.{4})(?=.)/g, '$1 '), 'secret');
   key.dataset.text = sec.secret;
   const touch = window.matchMedia('(pointer: coarse)').matches;
+  let qr = null;
+  try { qr = qrSVG(sec.uri, 168, '两步验证二维码'); } catch { /* very long host names do not fit; the key below still works */ }
   openDialog({
     title: '开启两步验证', wide: true,
     body: [
-      h('div', { class: 'totp-setup' },
-        h('div', { class: 'pkg-qr' }, qrSVG(sec.uri, 168, '两步验证二维码')),
+      h('div', { class: 'totp-setup' + (qr ? '' : ' no-qr') },
+        qr ? h('div', { class: 'pkg-qr' }, qr) : null,
         h('div', { class: 'stack' },
           h('ol', { class: 'steps' },
-            h('li', {}, '在手机上打开验证器 App，扫描二维码添加 XPush。'),
+            h('li', {}, qr ? '在手机上打开验证器 App，扫描二维码添加 XPush。' : '在手机上打开验证器 App，用下面的密钥添加 XPush。'),
             h('li', {}, '在下面输入 App 显示的 6 位验证码和管理员密码。')),
           field('无法扫码时，在 App 里手动输入密钥', key),
           touch ? h('a', { class: 'btn sm', href: sec.uri }, '用这台设备上的验证器打开') : null)),
@@ -747,6 +754,7 @@ function download(text, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function showRecoveryCodes(codes, enabled) {
+  if ($('app').hidden) return; // logged out while the request was in flight
   const text = codes.join('\n');
   const file = `XPush 管理后台恢复码\n${location.host}\n生成于 ${fmtFull(Date.now())}\n\n${text}\n\n每个恢复码只能用一次。重新生成后，这些码全部作废。\n`;
   openDialog({
@@ -767,7 +775,7 @@ function disableTotp() {
     title: '关闭两步验证',
     body: [h('p', { class: 'confirm-text' }, '关闭后，只用密码就能登录，现有的恢复码全部作废。'), f.el],
     actions: [{ label: '取消' }, {
-      label: '关闭', primary: true, kind: 'danger solid', onClick: async () => {
+      label: '关闭两步验证', primary: true, kind: 'danger solid', onClick: async () => {
         await api('POST', 'totp/disable', f.value());
         toast('两步验证已关闭');
         reload(loadSecurity);
@@ -820,6 +828,7 @@ function addPasskey() {
 }
 // Second step in its own dialog: navigator.credentials.create() must run straight from a click.
 function createPasskey(name, o) {
+  if ($('app').hidden) return;
   openDialog({
     title: '添加通行密钥',
     body: h('p', { class: 'confirm-text' }, '点“创建”后，按浏览器的提示用指纹、面容或设备锁屏密码完成。也可以选择存到手机或密码管理器里。'),
@@ -844,7 +853,14 @@ function createPasskey(name, o) {
           public_key: b64e(pub), algorithm: r.getPublicKeyAlgorithm(),
         };
         if (r.getTransports) credential.transports = r.getTransports();
-        await api('POST', 'passkeys', { name, credential });
+        try {
+          await api('POST', 'passkeys', { name, credential });
+        } catch (e) {
+          // The server retires the challenge once it sees it, so retrying this dialog cannot succeed.
+          if (e.code === 'unauthorized') return;
+          toast(`没有添加成功：${errText(e)}`, 'bad');
+          return;
+        }
         toast('通行密钥已添加');
         reload(loadSecurity);
       },
