@@ -148,8 +148,12 @@ fn entry() -> io::Result<bool> {
             let value: serde_json::Value = serde_json::from_str(m)?;
             return control::client(&format!("notify {value}"));
         }
-        [cmd, host, port] if cmd == "--resolve" => {
-            conn::resolver(host, port.parse().map_err(io::Error::other)?)?;
+        [cmd, host, port, netid @ ..] if cmd == "--resolve" && netid.len() <= 1 => {
+            let netid = match netid.first() {
+                Some(n) => Some(n.parse().map_err(io::Error::other)?),
+                None => None,
+            };
+            conn::resolver(host, port.parse().map_err(io::Error::other)?, netid)?;
             return Ok(true);
         }
         _ => {

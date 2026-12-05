@@ -3,7 +3,7 @@ use crate::{
     delivery::{Command, Delivery, Link, Outcome, Progress},
     heartbeat::{Backoff, Heartbeat, Ping},
     log::Log,
-    netmon::{net_type, Event, Identify, NetworkInfo},
+    netmon::{net_type, Event, Identify, NetworkInfo, Path},
     protocol::{self, Incoming, Outgoing},
     state::{report, Config, Stats, Store},
     wakelock::{Guard, Locks},
@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    net::TcpStream,
+    net::{TcpSocket, TcpStream},
     process::Command as Process,
     sync::{broadcast, mpsc, oneshot},
     time::Instant,
@@ -85,13 +85,79 @@ impl fmt::Display for Disconnect {
     }
 }
 
-pub fn resolver(host: &str, port: u16) -> io::Result<()> {
-    for addr in (host, port).to_socket_addrs()? {
+/// The `--resolve` helper: prints the addresses of `host`, looked up on network `netid` if given.
+pub fn resolver(host: &str, port: u16, netid: Option<u32>) -> io::Result<()> {
+    let addrs: Vec<SocketAddr> = match netid {
+        #[cfg(target_os = "android")]
+        Some(netid) => lookup_on(netid, host, port)?,
+        _ => (host, port).to_socket_addrs()?.collect(),
+    };
+    for addr in addrs {
         println!("{addr}");
     }
     Ok(())
 }
-async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+/// Looks `host` up on one network, bypassing a VPN's DNS: Clash may answer with fake addresses
+/// that only work through it. The NDK call lives in libandroid, loaded only by this helper.
+#[cfg(target_os = "android")]
+fn lookup_on(netid: u32, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    use std::{
+        ffi::{c_char, c_int, CString},
+        net::{Ipv4Addr, SocketAddrV6},
+        ptr,
+    };
+    type Lookup = unsafe extern "C" fn(
+        u64,
+        *const c_char,
+        *const c_char,
+        *const libc::addrinfo,
+        *mut *mut libc::addrinfo,
+    ) -> c_int;
+    let lib = unsafe { libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW) };
+    let sym = if lib.is_null() {
+        ptr::null_mut()
+    } else {
+        unsafe { libc::dlsym(lib, c"android_getaddrinfofornetwork".as_ptr()) }
+    };
+    if sym.is_null() {
+        return Err(io::Error::other(
+            "android_getaddrinfofornetwork unavailable",
+        ));
+    }
+    // SAFETY: the NDK declares android_getaddrinfofornetwork with exactly this signature.
+    let lookup: Lookup = unsafe { std::mem::transmute(sym) };
+    let node = CString::new(host).map_err(io::Error::other)?;
+    let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+    hints.ai_socktype = libc::SOCK_STREAM;
+    let mut list = ptr::null_mut();
+    // A network handle is the netId above a fixed magic (android.net.Network#getNetworkHandle).
+    let handle = (u64::from(netid) << 32) | 0xcafe_d00d;
+    let rc = unsafe { lookup(handle, node.as_ptr(), ptr::null(), &hints, &mut list) };
+    if rc != 0 {
+        return Err(io::Error::other(format!("getaddrinfo error {rc}")));
+    }
+    let mut addrs = Vec::new();
+    let mut next = list;
+    while let Some(ai) = unsafe { next.as_ref() } {
+        match ai.ai_family {
+            libc::AF_INET => {
+                let a = unsafe { &*ai.ai_addr.cast::<libc::sockaddr_in>() };
+                let ip = Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr));
+                addrs.push(SocketAddr::from((ip, port)));
+            }
+            libc::AF_INET6 => {
+                let a = unsafe { &*ai.ai_addr.cast::<libc::sockaddr_in6>() };
+                let ip = a.sin6_addr.s6_addr.into();
+                addrs.push(SocketAddrV6::new(ip, port, 0, a.sin6_scope_id).into());
+            }
+            _ => {}
+        }
+        next = ai.ai_next;
+    }
+    unsafe { libc::freeaddrinfo(list) };
+    Ok(addrs)
+}
+async fn resolve(host: &str, port: u16, netid: Option<u32>) -> io::Result<Vec<SocketAddr>> {
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
@@ -101,8 +167,10 @@ async fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     }
     // bionic getaddrinfo may block inside netd. A disposable process makes its
     // deadline cancellable without a blocking pool or a thread surviving DNS.
+    let mut args = vec!["--resolve".to_owned(), host.to_owned(), port.to_string()];
+    args.extend(netid.map(|n| n.to_string()));
     let out = Process::new(std::env::current_exe()?)
-        .args(["--resolve", host, &port.to_string()])
+        .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -153,14 +221,37 @@ fn endpoint(c: &Config) -> io::Result<(String, u16)> {
         .unwrap_or(host);
     Ok((host.to_owned(), port))
 }
+fn denied(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<AuthDenied>())
+}
+/// Connects over `path`, a direct path looking the server up on physical network `netid`.
 async fn connect(
     c: &Config,
     connector: &Connector,
     monitor: &dyn Monitor,
+    routes: &dyn Identify,
+    path: Path,
+    netid: Option<u32>,
 ) -> io::Result<(Ws, IpAddr, SocketAddr)> {
     let (host, port) = endpoint(c)?;
-    let addrs = short(5, resolve(&host, port)).await?;
-    let tcp = short(5, TcpStream::connect(&addrs[..])).await?;
+    let addrs = short(5, resolve(&host, port, netid)).await?;
+    let tcp = short(5, async {
+        let mut error = io::Error::other("no addresses");
+        for &addr in &addrs {
+            let socket = if addr.is_ipv4() {
+                TcpSocket::new_v4()
+            } else {
+                TcpSocket::new_v6()
+            }?;
+            routes.prepare(socket.as_raw_fd(), path)?;
+            match socket.connect(addr).await {
+                Ok(tcp) => return Ok(tcp),
+                Err(e) => error = e,
+            }
+        }
+        Err(error)
+    })
+    .await?;
     sockopts(&tcp)?;
     monitor.watch(tcp.as_raw_fd())?;
     let addr = tcp.local_addr()?.ip();
@@ -289,24 +380,15 @@ impl Engine {
             first = false;
             let connected = {
                 let _guard = self.locks.guard();
-                let transport = short(20, connect(&self.config, &connector, &*self.monitor)).await;
-                match transport {
-                    Ok((mut ws, addr, peer)) => {
-                        let _hello_guard = self.locks.guard();
-                        short(10, hello(&mut ws, &self.store))
-                            .await
-                            .map(|epoch| (ws, addr, peer, epoch))
-                    }
-                    Err(e) => Err(e),
-                }
+                self.connect(&connector).await
             };
-            let (ws, addr, peer, epoch) = match connected {
+            let (ws, addr, peer, path, epoch) = match connected {
                 Ok(v) => v,
                 Err(e) => {
                     hb.connect_failed();
                     self.sync(&hb)?;
                     report(&self.stats, &self.log, &e.to_string());
-                    if e.get_ref().is_some_and(|inner| inner.is::<AuthDenied>()) {
+                    if denied(&e) {
                         self.stats.borrow_mut().auth_failed = true;
                         backoff.auth_failed = true;
                         return std::future::pending().await;
@@ -354,7 +436,7 @@ impl Engine {
             let result = self
                 .online(
                     ws,
-                    (addr, peer),
+                    (addr, peer, path),
                     &mut network,
                     &mut hb,
                     &epoch,
@@ -396,24 +478,93 @@ impl Engine {
         }
     }
     /// Network a new connection to the server would take now, normally Android's default.
-    fn probe(&self, peer: SocketAddr) -> Probe {
+    /// Connects and says hello, directly past any VPN first. Root keeps the connection out of a
+    /// VPN such as Clash: its relay is one more hop that can drop the connection, and it hides
+    /// which radio carries the heartbeat. A server only the VPN reaches is tried through it.
+    async fn connect(
+        &self,
+        connector: &Connector,
+    ) -> io::Result<(Ws, IpAddr, SocketAddr, Path, String)> {
+        let attempt = |path, netid| async move {
+            // Each path has its own budget, so each renews the wakelock.
+            let _awake = self.locks.guard();
+            // Boxed: two inline TLS handshakes would double this future's size.
+            let transport = Box::pin(connect(
+                &self.config,
+                connector,
+                &*self.monitor,
+                &*self.routes,
+                path,
+                netid,
+            ));
+            let (mut ws, addr, peer) = short(20, transport).await?;
+            let _awake = self.locks.guard();
+            // A path works once the server says hello, not when some endpoint accepts a socket.
+            let epoch = short(10, hello(&mut ws, &self.store)).await?;
+            Ok((ws, addr, peer, path, epoch))
+        };
+        // Marking even without a VPN routes this connection past one that starts later.
+        let Some(netid) = self.routes.netid() else {
+            return attempt(Path::System, None).await;
+        };
+        match attempt(Path::Direct, Some(netid)).await {
+            Err(e) if !denied(&e) && self.elsewhere().await => {
+                self.log.write(
+                    "info",
+                    &format!("direct connection failed, trying the VPN: {e}"),
+                );
+                attempt(Path::System, None).await
+            }
+            result => result,
+        }
+    }
+    /// Whether Android would route a connection to the server elsewhere than the direct path,
+    /// into a VPN. Routes, not netIds, tell: a VPN apps cannot bypass keeps the physical netId on
+    /// sockets and pulls their traffic in by uid.
+    async fn elsewhere(&self) -> bool {
+        let Ok((host, port)) = endpoint(&self.config) else {
+            return false;
+        };
+        let Ok(addrs) = short(5, resolve(&host, port, None)).await else {
+            return false;
+        };
+        let system = self.routes.route(addrs.clone(), Path::System).await;
+        match (system, self.routes.route(addrs, Path::Direct).await) {
+            (Ok(Some(system)), Ok(Some(direct))) => system.index != direct.index,
+            // Nothing reaches the server either way.
+            (Ok(None), _) => false,
+            _ => true,
+        }
+    }
+    fn probe(&self, peer: SocketAddr, path: Path) -> Probe {
         let routes = self.routes.clone();
         let config = self.config.clone();
         Box::pin(async move {
-            if let Some(n) = routes.route(vec![peer]).await? {
+            if let Some(n) = routes.route(vec![peer], path).await? {
                 return Ok(Some(n));
             }
             // The default network lacks the peer's address family. Only addresses a reconnect
             // could use count: a name may resolve to another family, a literal stays itself.
             let (host, port) = endpoint(&config)?;
-            routes.route(short(5, resolve(&host, port)).await?).await
+            let netid = match path {
+                // The VPN's DNS may answer with addresses only it routes, such as Clash fake-ip.
+                Path::Direct => Some(
+                    routes
+                        .netid()
+                        .ok_or_else(|| io::Error::other("no physical network"))?,
+                ),
+                Path::System => None,
+            };
+            routes
+                .route(short(5, resolve(&host, port, netid)).await?, path)
+                .await
         })
     }
     async fn online(
         &mut self,
         mut ws: Ws,
-        // Local address and server address of this connection.
-        (addr, peer): (IpAddr, SocketAddr),
+        // Local address, server address and path of this connection.
+        (addr, peer, path): (IpAddr, SocketAddr, Path),
         net: &mut NetworkInfo,
         hb: &mut Heartbeat,
         epoch: &str,
@@ -566,10 +717,10 @@ impl Engine {
                 }
                 Ready::Alarm => {}
                 // Confirm the default network before moving.
-                Ready::Follow => probe = Some(self.probe(peer)),
+                Ready::Follow => probe = Some(self.probe(peer, path)),
                 Ready::Probe(_) if std::mem::take(&mut again) => {
                     // The network changed while this lookup ran; only a fresh answer counts.
-                    probe = Some(self.probe(peer));
+                    probe = Some(self.probe(peer, path));
                 }
                 Ready::Probe(result) => {
                     probe = None;
@@ -637,7 +788,7 @@ impl Engine {
                     if probe.is_some() {
                         again = true;
                     } else {
-                        probe = Some(self.probe(peer));
+                        probe = Some(self.probe(peer, path));
                     }
                 }
             }

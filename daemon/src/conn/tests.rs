@@ -62,7 +62,7 @@ fn read_config_and_refresh_tls_status() {
 async fn ip_literals_resolve_without_the_dns_helper() {
     for addr in ["192.0.2.1:8443", "[2001:db8::1]:8443"] {
         let uri: Uri = format!("wss://{addr}/ws").parse().unwrap();
-        let result = resolve(uri.host().unwrap(), uri.port_u16().unwrap())
+        let result = resolve(uri.host().unwrap(), uri.port_u16().unwrap(), None)
             .await
             .unwrap();
         assert_eq!(result, [addr.parse::<SocketAddr>().unwrap()]);
@@ -87,7 +87,14 @@ async fn handshake(bind: &str, server: &TlsAcceptor, pin: Option<[u8; 32]>) -> i
         accept_async(tls).await.map_err(io::Error::other)
     };
     let connector = crate::tls::connector(config.server_pin);
-    let client = connect(&config, &connector, &FakeNet);
+    let client = connect(
+        &config,
+        &connector,
+        &FakeNet,
+        &FakeNet,
+        crate::netmon::Path::System,
+        None,
+    );
     let (client, server) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(client, accept)
     })

@@ -5,7 +5,7 @@ use std::{
     io,
     mem::{size_of, zeroed},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::{AsRawFd, OwnedFd, RawFd},
 };
 use tokio::{io::unix::AsyncFd, sync::broadcast};
 
@@ -207,21 +207,45 @@ impl NetworkInfo {
         }
     }
 }
+/// How a connection reaches the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    /// Over the physical default network past any VPN: root marks the socket the way
+    /// `VpnService.protect` does.
+    Direct,
+    /// Wherever Android routes this process, a VPN included.
+    System,
+}
+/// netd's fwmark bit that keeps a socket out of VPN routing rules (netd `Fwmark.h`).
+const PROTECTED_FROM_VPN: u32 = 0x20000;
 pub trait Identify {
     fn identify(&self, addr: IpAddr) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>>;
-    /// Network a new connection to the first reachable target would take now, normally
-    /// Android's default network; `None` when no target is reachable.
-    fn route(&self, targets: Vec<SocketAddr>) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>>;
+    /// Network a new connection on `path` to the first reachable target would take now,
+    /// normally Android's default network; `None` when no target is reachable.
+    fn route(
+        &self,
+        targets: Vec<SocketAddr>,
+        path: Path,
+    ) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>>;
+    /// netId of the physical default network a direct connection takes; `None` when this
+    /// process may not mark its sockets or no network is up.
+    fn netid(&self) -> Option<u32>;
+    /// Prepares a socket for `path` before it connects.
+    fn prepare(&self, fd: RawFd, path: Path) -> io::Result<()>;
 }
 pub struct Routes;
 impl Identify for Routes {
     fn identify(&self, addr: IpAddr) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>> {
         Box::pin(short(2, identify(addr)))
     }
-    fn route(&self, targets: Vec<SocketAddr>) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>> {
+    fn route(
+        &self,
+        targets: Vec<SocketAddr>,
+        path: Path,
+    ) -> LocalFuture<'_, io::Result<Option<NetworkInfo>>> {
         Box::pin(async move {
             for target in targets {
-                match source(target) {
+                match source(target, path) {
                     Ok(addr) => return short(2, identify(addr)).await,
                     Err(e)
                         if matches!(
@@ -234,15 +258,58 @@ impl Identify for Routes {
             Ok(None)
         })
     }
+    fn netid(&self) -> Option<u32> {
+        direct_netid().ok().filter(|&id| id != 0)
+    }
+    fn prepare(&self, fd: RawFd, path: Path) -> io::Result<()> {
+        mark(fd, path)
+    }
+}
+/// Marks a socket for `path` before it connects. netd keeps the bit when it assigns the netId
+/// on connect and then picks the physical default network instead of a VPN.
+fn mark(fd: RawFd, path: Path) -> io::Result<()> {
+    if path == Path::System {
+        return Ok(());
+    }
+    let mark = PROTECTED_FROM_VPN;
+    checked(unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_MARK,
+            (&mark as *const u32).cast(),
+            size_of::<u32>() as _,
+        )
+    })
+}
+/// netId netd assigns a direct connection. netd marks a socket before the kernel connects it, so
+/// even a failed connect to an unroutable address leaves the netId behind.
+fn direct_netid() -> io::Result<u32> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    mark(socket.as_raw_fd(), Path::Direct)?;
+    let _ = socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9));
+    let mut value = 0u32;
+    let mut len = size_of::<u32>() as libc::socklen_t;
+    checked(unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_MARK,
+            (&mut value as *mut u32).cast(),
+            &mut len,
+        )
+    })?;
+    Ok(value & 0xffff)
 }
 /// Source address the kernel picks for `target`. Connecting a UDP socket sends nothing; bionic
 /// marks it through netd exactly like the TCP connect that would follow, the same short step.
-pub(crate) fn source(target: SocketAddr) -> io::Result<IpAddr> {
+fn source(target: SocketAddr, path: Path) -> io::Result<IpAddr> {
     let any = match target {
         SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
     };
     let socket = UdpSocket::bind(any)?;
+    mark(socket.as_raw_fd(), path)?;
     socket.connect(target)?;
     Ok(socket.local_addr()?.ip())
 }

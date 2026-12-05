@@ -97,8 +97,15 @@ impl netmon::Identify for FakeNet {
     fn route(
         &self,
         targets: Vec<SocketAddr>,
+        _: netmon::Path,
     ) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
         self.identify(targets[0].ip())
+    }
+    fn netid(&self) -> Option<u32> {
+        None
+    }
+    fn prepare(&self, _: RawFd, _: netmon::Path) -> io::Result<()> {
+        Ok(())
     }
 }
 /// Reports the connection on `current` while new connections would take `default`, or reach
@@ -130,10 +137,55 @@ impl netmon::Identify for SwitchNet {
     fn route(
         &self,
         _: Vec<SocketAddr>,
+        _: netmon::Path,
     ) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
         self.probes.set(self.probes.get() + 1);
         let n = self.reachable.get().then(|| network(self.default.get()));
         Box::pin(async move { Ok(n) })
+    }
+    fn netid(&self) -> Option<u32> {
+        None
+    }
+    fn prepare(&self, _: RawFd, _: netmon::Path) -> io::Result<()> {
+        Ok(())
+    }
+}
+/// Android routes the server through a VPN when `vpn` is set, keeping the physical netId as an
+/// app-proof VPN does; direct connections fail unless `direct` is set.
+struct VpnNet {
+    vpn: Cell<bool>,
+    direct: Cell<bool>,
+    prepared: RefCell<Vec<netmon::Path>>,
+}
+impl netmon::Identify for VpnNet {
+    fn identify(&self, addr: IpAddr) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
+        FakeNet.identify(addr)
+    }
+    fn route(
+        &self,
+        targets: Vec<SocketAddr>,
+        path: netmon::Path,
+    ) -> LocalFuture<'_, io::Result<Option<netmon::NetworkInfo>>> {
+        if self.vpn.get() && path == netmon::Path::System {
+            let tun = netmon::NetworkInfo {
+                key: "tun0".into(),
+                iface: "tun0".into(),
+                index: 30,
+                labels: BTreeMap::new(),
+            };
+            return Box::pin(async move { Ok(Some(tun)) });
+        }
+        FakeNet.route(targets, path)
+    }
+    fn netid(&self) -> Option<u32> {
+        Some(100)
+    }
+    fn prepare(&self, _: RawFd, path: netmon::Path) -> io::Result<()> {
+        self.prepared.borrow_mut().push(path);
+        if path == netmon::Path::Direct && !self.direct.get() {
+            return Err(io::Error::from_raw_os_error(libc::ENETUNREACH));
+        }
+        Ok(())
     }
 }
 impl wakeup_thread::Monitor for FakeNet {
@@ -502,6 +554,101 @@ async fn switch_scenario() {
     assert_eq!(s.ping_backstop, 1);
     drop(s);
     drop((first, second));
+    task.abort();
+}
+#[tokio::test(flavor = "current_thread")]
+async fn direct_first_and_the_vpn_only_when_direct_fails() {
+    tokio::task::LocalSet::new()
+        .run_until(timeout(Duration::from_secs(20), vpn_scenario()))
+        .await
+        .unwrap();
+}
+async fn vpn_scenario() {
+    use netmon::Path::{Direct, System};
+    let dir = Temp::new();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = "vpn".to_string();
+    let clock = Manual::new();
+    let delivery = delivery(&dir.0, clock.clone(), Rc::new(FakePost::default()));
+    let config = Rc::new(state::Config {
+        server: format!("ws://{}/ws", server.local_addr().unwrap()),
+        token: token.clone(),
+        ..Default::default()
+    });
+    let stats = state::Status::new(config.server.clone(), "boottime", Default::default());
+    let net = Rc::new(VpnNet {
+        vpn: Cell::new(true),
+        direct: Cell::new(true),
+        prepared: RefCell::default(),
+    });
+    let (_events, rx) = broadcast::channel(32);
+    let engine = conn::Engine {
+        config,
+        clock: clock.clone(),
+        locks: delivery.locks.clone(),
+        monitor: Rc::new(FakeNet),
+        routes: net.clone(),
+        events: rx,
+        delivery: delivery.clone(),
+        store: Rc::new(state::Store::open(&dir.0, 0).unwrap()),
+        stats: stats.clone(),
+        log: delivery.log.clone(),
+    };
+    let task = tokio::task::spawn_local(engine.run());
+    let connected = |n: u64| {
+        let stats = stats.clone();
+        move || stats.borrow().connected && stats.borrow().reconnects == n
+    };
+    // A VPN is up but the server is reachable directly.
+    let mut peer = accept(&server, &token).await;
+    recv(&mut peer).await;
+    send(&mut peer, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(connected(0)).await;
+    assert_eq!(*net.prepared.borrow(), [Direct]);
+
+    // Only the VPN reaches the server.
+    net.direct.set(false);
+    drop(peer);
+    observed(|| !stats.borrow().connected).await;
+    clock.set(10_000);
+    let mut peer = accept(&server, &token).await;
+    recv(&mut peer).await;
+    send(&mut peer, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(connected(1)).await;
+    assert_eq!(*net.prepared.borrow(), [Direct, Direct, System]);
+
+    // Without a VPN there is nothing to fall back to.
+    net.vpn.set(false);
+    drop(peer);
+    observed(|| !stats.borrow().connected).await;
+    clock.set(20_000);
+    observed(|| net.prepared.borrow().len() == 4).await;
+    no_connection(&server, 300).await;
+    assert_eq!(*net.prepared.borrow(), [Direct, Direct, System, Direct]);
+    assert!(stats
+        .borrow()
+        .last_error
+        .as_deref()
+        .is_some_and(|e| e.contains("unreachable")));
+
+    // A rejected token stays rejected through the VPN.
+    net.vpn.set(true);
+    net.direct.set(true);
+    clock.set(100_000);
+    let (mut rejected, _) = server.accept().await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut request = [0u8; 2048];
+    assert!(rejected.read(&mut request).await.unwrap() > 0);
+    rejected
+        .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    observed(|| stats.borrow().auth_failed).await;
+    no_connection(&server, 300).await;
+    assert_eq!(
+        *net.prepared.borrow(),
+        [Direct, Direct, System, Direct, Direct]
+    );
     task.abort();
 }
 #[tokio::test(flavor = "current_thread")]
