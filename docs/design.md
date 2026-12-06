@@ -67,7 +67,7 @@
 - `GET /admin/api/update` 需管理会话，返回 `enabled`、`current`、`latest`、`newer`、`checked_at`、`error` 和 `releases`（比当前版本新的正式版，从新到旧最多 10 个，含版本号、发布页地址、发布时间和不超过 16 KiB 的说明）。服务端只在收到这个请求时查询 `api.github.com/repos/Pandaver/xpush/releases`，不定时查询；跳过草稿、预发布和非 `vX.Y.Z` 标签。成功缓存 6 小时，失败缓存 10 分钟，`refresh=1` 距上次查询满 60 秒才重查，并发请求共用一次查询。失败时 `error` 为 `network`、`rate_limited` 或 `bad_response`，并保留上次成功的结果。`update_check = false` 时只返回 `enabled` 和 `current`，不访问外网。
 - 公开地址 `GET /module/update.json`、`/module/update.zip`、`/module/changelog.md` 不需要登录，供 root 管理器按 `updateJson` 检查更新，`module_update = false` 时返回 404。升级包是模板去掉 `preset.toml`，`module.prop` 删除原有的 `updateJson` 行，带 `update_json=1` 时追加指向请求主机的 `updateJson`。这些地址不对 `Host` 做 TLS 探测或任何外连，`Host` 格式不合格返回 400；构建结果按模板、主机和参数在内存中缓存，最多 8 份。安装包同样删除原有的 `updateJson`，公共证书入口且 `module_update` 开启时写入，直连包不写；`packageOffer.update_json` 给出写入的地址，`GET /admin/api/module` 的 `public_update` 给出开关。模块包附带 `changelog.md`，内容是打包时 `CHANGELOG.md` 中本版本的一节。
 - 新增或重置设备时，响应同时给出令牌和 `package`。有模板时包含相对下载地址、截止时间（Unix 毫秒）和模板版本，无模板时为 `null`。服务以链接的 SHA-256 为键，在内存中暂存该设备的令牌与地址，最多保留 1000 条。链接有效期 30 分钟，设备重置、作废或服务重启时失效。
-- 手机直接 GET `/pkg/<link>` 即可下载。服务原样复制当前模板的条目，并用权限 0600 的根目录 `preset.toml` 写入设备令牌与 WebSocket 地址（`wss://<签发请求的 Host>/ws`），按上面的访问地址判断决定是否再写入 `server_pin`。首次成功 GET 后，在原有效期内最多保留 2 分钟、允许再下载两次。HEAD 或模板不可用时的 503 均不消耗次数。
+- 手机直接 GET `/pkg/<link>` 即可下载。服务原样复制当前模板的条目，`module.prop` 除外：删除其中的 `updateJson` 行，公共证书入口且 `module_update` 开启时追加指向本服务器的 `updateJson`。再用权限 0600 的根目录 `preset.toml` 写入设备令牌与 WebSocket 地址（`wss://<签发请求的 Host>/ws`），按上面的访问地址判断决定是否再写入 `server_pin`。首次成功 GET 后，在原有效期内最多保留 2 分钟、允许再下载两次。HEAD 或模板不可用时的 503 均不消耗次数。
 
 ### 2.1 HTTP API
 
