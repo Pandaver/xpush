@@ -49,10 +49,12 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
 - 下载链接在 30 分钟后或服务重启时失效。重置设备会断开连接、作废旧链接并换发令牌，请在手机上更新配置。作废设备还会清除待送达队列。
 - 在图标页上传和删除 PNG，在概览查看送达统计和最新几条消息，在测试推送页发送或撤回消息。
 - 在记录页分页查看保留期内的全部推送，按设备、状态、应用筛选，失败原因和撤回结果都在这里，可以直接撤回。记录保留 7 天。
+- 外观默认跟随系统的深浅色。宽屏在侧栏底部、窄屏在顶栏可以改成浅色或深色，选择保存在当前浏览器。
 
 ## 手机端
 
 - 状态、配置、测试通知、日志：root 管理器 → 模块 → XPush → WebUI。Magisk 用 KsuWebUIStandalone、MMRL 或 WebUI X 打开。
+- WebUI 默认跟随系统的深色模式，直接读取系统设置，不受管理器自身主题的影响；右上角的按钮可以固定为浅色或深色。
 - 命令行，需要 root：`/data/adb/modules/xpush/bin/xpushd status`。
 - 文件：配置 `/data/adb/xpush/config.toml`，日志 `/data/adb/xpush/xpushd.log`、`service.log`。
 - 临时停用：`touch /data/adb/xpush/disable` 后在管理器里点“执行”或重启手机；删除该文件恢复。
