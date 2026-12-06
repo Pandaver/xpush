@@ -4,9 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3f4f6">
 <meta name="robots" content="noindex, nofollow">
 <title>XPush 管理后台</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
+<script src="theme.js"></script>
 <link rel="stylesheet" href="app.css">
 <script src="app.js" defer></script>
 </head>
@@ -66,7 +68,10 @@
       <p>在 Compose 目录执行以下命令，然后在 30 分钟内刷新本页。</p>
       <pre class="code-pre">docker compose restart xpush</pre>
     </div>
-    <a class="icon-btn github login-github" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"></a>
+    <div class="login-foot">
+      <button class="icon-btn theme-cycle" type="button" aria-label="外观：跟随系统" title="外观：跟随系统"></button>
+      <a class="icon-btn github" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"></a>
+    </div>
   </div>
 </main>
 
@@ -77,7 +82,11 @@
       <span><b>XPush</b><small id="ver">管理后台</small></span>
     </a>
     <nav id="nav" class="nav" aria-label="主导航"></nav>
-    <a class="side-logout github side-github" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">GitHub</a>
+    <div class="side-theme">
+      <span id="theme-label">外观</span>
+      <div id="theme-options" role="group" aria-labelledby="theme-label"></div>
+    </div>
+    <a class="side-logout github" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">GitHub</a>
     <a id="sec" class="side-logout" href="#/security" data-page="security">账号安全</a>
     <button id="logout" class="side-logout" type="button">退出登录</button>
   </aside>
@@ -86,6 +95,7 @@
       <img class="top-logo" src="logo.svg" alt="" width="30" height="30">
       <h1 id="page-title">概览</h1>
       <div id="top-actions" class="top-actions"></div>
+      <button class="icon-btn top-logout theme-cycle" type="button" aria-label="外观：跟随系统" title="外观：跟随系统"></button>
       <a class="icon-btn github top-logout" href="https://github.com/Pandaver/xpush" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"></a>
       <a id="sec-m" class="icon-btn top-logout" href="#/security" data-page="security" aria-label="账号安全" title="账号安全"></a>
       <button id="logout-m" class="icon-btn top-logout" type="button" aria-label="退出登录" title="退出登录"></button>

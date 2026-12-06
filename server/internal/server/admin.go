@@ -28,6 +28,7 @@ const adminCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-s
 var pageTypes = map[string]string{
 	"index.html": "text/html; charset=utf-8",
 	"app.js":     "text/javascript; charset=utf-8",
+	"theme.js":   "text/javascript; charset=utf-8",
 	"app.css":    "text/css; charset=utf-8",
 	"logo.svg":   "image/svg+xml",
 }

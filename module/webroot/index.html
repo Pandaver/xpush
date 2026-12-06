@@ -4,10 +4,41 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f2f4f1">
+<script>
+'use strict';
+const themeMedia = matchMedia('(prefers-color-scheme: dark)');
+function readThemeStorage(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function writeThemeStorage(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* Keep using the in-memory theme. */ }
+}
+function readThemePreference() {
+  const value = readThemeStorage('xpush.theme');
+  return value === 'light' || value === 'dark' ? value : 'system';
+}
+let themePreference = readThemePreference();
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#0c0f0d' : '#f2f4f1';
+}
+function applyPreferredTheme() {
+  if (themePreference !== 'system') {
+    applyTheme(themePreference === 'dark');
+    return;
+  }
+  const cached = readThemeStorage('xpush.sysDark');
+  applyTheme(cached === '0' || cached === '1' ? cached === '1' : themeMedia.matches);
+}
+applyPreferredTheme();
+</script>
 <title>XPush</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <style>
 :root{
+  color-scheme:light;
+  --on-primary:#fff;
   --bg:#f2f4f1;--surface:#fff;--surface-2:#f6f8f5;--line:#e8ece7;
   --text:#17201a;--text-2:#5c675f;--text-3:#8b958d;
   --primary:#1c8a59;--primary-soft:#e0f2e8;
@@ -17,13 +48,15 @@
   --shadow:0 1px 2px rgba(18,28,21,.04),0 3px 12px rgba(18,28,21,.045);
   --r:20px;--mono:ui-monospace,"JetBrains Mono","Roboto Mono",Menlo,monospace;
 }
-@media (prefers-color-scheme:dark){:root{
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --on-primary:#06261a;
   --bg:#0c0f0d;--surface:#161a17;--surface-2:#1d221e;--line:#252b26;
   --text:#e8ede9;--text-2:#a0aba2;--text-3:#6f7a72;
   --primary:#3fbf85;--primary-soft:rgba(63,191,133,.14);
   --green:#45c78b;--green-soft:rgba(69,199,139,.14);--amber:#e3a63c;--amber-soft:rgba(227,166,60,.14);
   --red:#f06b60;--red-soft:rgba(240,107,96,.14);--blue:#6ea2f2;--blue-soft:rgba(110,162,242,.14);
-  --gray:#7b857d;--gray-soft:rgba(255,255,255,.06);--shadow:none}}
+  --gray:#7b857d;--gray-soft:rgba(255,255,255,.06);--shadow:none}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--text);overflow-x:hidden}
 body{font:15px/1.45 system-ui,-apple-system,"MiSans","PingFang SC","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
@@ -35,6 +68,7 @@ svg{flex:none}
 /* header & tabs */
 .top{flex:none;display:flex;align-items:center;justify-content:space-between;padding:16px 18px 12px;position:relative;z-index:2;transition:box-shadow .2s}
 .top.scrolled{box-shadow:0 1px 0 var(--line)}
+.top-buttons{display:flex;gap:10px}
 .brand{display:flex;align-items:center;gap:12px}
 .mark{width:42px;height:42px;border-radius:10px;display:block;flex:none;box-shadow:0 1px 2px rgba(20,28,36,.10),0 4px 12px rgba(20,28,36,.12)}
 .mark svg{display:block;width:100%;height:100%}
@@ -57,10 +91,10 @@ svg{flex:none}
 
 /* floating capsule tab bar */
 .capsule{position:fixed;left:50%;bottom:calc(12px + env(safe-area-inset-bottom));z-index:15;width:calc(100% - 32px);max-width:448px;transform:translateX(-50%);padding:6px;border-radius:24px;background:rgba(255,255,255,.94);box-shadow:0 10px 30px rgba(20,30,24,.13),0 1px 3px rgba(20,30,24,.07);-webkit-backdrop-filter:saturate(1.6) blur(14px);backdrop-filter:saturate(1.6) blur(14px)}
-@media (prefers-color-scheme:dark){.capsule{background:rgba(30,35,31,.9);box-shadow:0 10px 30px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.05)}}
+:root[data-theme=dark] .capsule{background:rgba(30,35,31,.9);box-shadow:0 10px 30px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.05)}
 .cap-inner{position:relative;display:flex}
 .cap-pill{position:absolute;top:0;bottom:0;left:0;width:25%;border-radius:18px;background:var(--gray-soft);transition:transform .32s cubic-bezier(.2,.8,.2,1)}
-@media (prefers-color-scheme:dark){.cap-pill{background:rgba(255,255,255,.08)}}
+:root[data-theme=dark] .cap-pill{background:rgba(255,255,255,.08)}
 .cap-pill.follow{transition:none}
 .cap-item{position:relative;z-index:1;flex:1;display:grid;justify-items:center;gap:2px;min-height:50px;padding:6px 0 5px;border:0;background:transparent;color:var(--text-3);transition:color .2s}
 .cap-item.on{color:var(--text)}
@@ -157,7 +191,7 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
 .btn{height:48px;border-radius:14px;border:0;padding:0 18px;font-weight:700;font-size:15px;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:transform .12s,opacity .15s}
 .btn:active{transform:scale(.98)}
-.btn.primary{background:var(--primary);color:#fff;width:100%;margin-top:20px;box-shadow:0 6px 16px color-mix(in srgb,var(--primary) 30%,transparent)}
+.btn.primary{background:var(--primary);color:var(--on-primary);width:100%;margin-top:20px;box-shadow:0 6px 16px color-mix(in srgb,var(--primary) 30%,transparent)}
 .btn:disabled{opacity:.5;transform:none}
 .btn.ghost{background:var(--gray-soft);color:var(--text)}
 .btn.small{height:34px;border-radius:10px;padding:0 12px;font-size:13.5px;gap:5px}
@@ -176,6 +210,7 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
 .seg-ctl{display:inline-flex;gap:2px;padding:3px;border-radius:12px;background:var(--gray-soft)}
 .seg-ctl button{height:32px;padding:0 13px;border:0;border-radius:9px;background:transparent;color:var(--text-2);font-size:13.5px;font-weight:650}
 .seg-ctl button[aria-pressed=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+:root[data-theme=dark] .seg-ctl button[aria-pressed=true]{background:rgba(255,255,255,.1)}
 .x-btn{width:32px;height:32px;border:0;border-radius:9px;background:transparent;color:var(--text-3);display:grid;place-items:center}
 
 /* logs */
@@ -199,6 +234,8 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
 @keyframes up{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
 .dialog{position:fixed;inset:0;z-index:30;display:grid;place-items:center;padding:24px;background:rgba(0,0,0,.42)}
 .dialog-box{width:min(340px,100%);background:var(--surface);border-radius:24px;padding:22px 20px 16px;animation:pop .18s ease-out}
+:root[data-theme=dark] .dialog,:root[data-theme=dark] .sheet{background:rgba(0,0,0,.6)}
+:root[data-theme=dark] .dialog-box,:root[data-theme=dark] .sheet-panel{box-shadow:0 0 0 1px rgba(255,255,255,.06)}
 .dialog-box h3{margin:0 0 6px;font-size:18px}.dialog-box p{margin:0;color:var(--text-2);font-size:14px;line-height:1.55}
 .dialog-actions{display:flex;gap:10px;margin-top:22px}.dialog-actions .btn{flex:1;height:46px}
 @keyframes pop{from{transform:scale(.94);opacity:0}to{transform:none;opacity:1}}
@@ -209,7 +246,7 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
 .savebar span{flex:1;font-size:14px;font-weight:600}
 .savebar .btn{height:40px;border-radius:12px;font-size:14px;padding:0 14px}
 .savebar .btn.light{background:color-mix(in srgb,var(--bg) 16%,transparent);color:inherit}
-.savebar .btn.accent{background:var(--primary);color:#fff}
+.savebar .btn.accent{background:var(--primary);color:var(--on-primary)}
 .banner{border-radius:14px;padding:12px 14px;background:var(--red-soft);color:var(--red);font-size:13.5px;font-weight:600}
 .banner[hidden]{display:none}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -218,7 +255,10 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
 <body>
 <header class="top" id="top">
   <div class="brand"><span class="mark" id="mark"></span><div><h1>XPush</h1><small id="ver">低功耗推送</small></div></div>
-  <button class="icon-btn" id="restartBtn" type="button" aria-label="重启服务"></button>
+  <div class="top-buttons">
+    <button class="icon-btn" id="themeBtn" type="button" aria-label="外观：跟随系统" title="外观：跟随系统"></button>
+    <button class="icon-btn" id="restartBtn" type="button" aria-label="重启服务"></button>
+  </div>
 </header>
 <div class="pager" id="pager"><div class="track" id="track">
 <section class="panel" data-tab="home"><div class="panel-body"><div class="page" id="home">
@@ -347,6 +387,9 @@ const PKG_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 
 /* ---------- icons ---------- */
 const P = {
+  auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+  moon: '<path d="M20.5 14a9 9 0 0 1-10.5-10.5A9 9 0 1 0 20.5 14Z"/>',
   bell:'<path d="M6 10a6 6 0 0 1 12 0c0 5 2 6.5 2 6.5H4S6 15 6 10Z"/><path d="M10.2 20a2 2 0 0 0 3.6 0"/>',
   restart:'<path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V8H16"/>',
   wifi:'<path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.5 12.5a9.5 9.5 0 0 1 13 0"/><path d="M8.7 15.9a5 5 0 0 1 6.6 0"/><path d="M12 19.5h.01" stroke-width="3"/>',
@@ -905,6 +948,65 @@ segBind('logLvl', v => { logLvl = v; renderLog(); });
 $('logRefresh').onclick = loadLog;
 $('logCopy').onclick = async () => { try { await navigator.clipboard.writeText(logLines.map(l => (l.t ? l.t + ' ' : '') + l.msg).join('\n')); toast('已复制日志'); } catch { toast('复制失败'); } };
 
+/* ---------- theme ---------- */
+function parseSystemDark(output) {
+  const mode = /\bmCurUiMode\s*=\s*0x([\da-f]+)\b/i.exec(output);
+  if (mode) {
+    const nightBits = parseInt(mode[1], 16) & 0x30;
+    if (nightBits === 0x20) return true;
+    if (nightBits === 0x10) return false;
+  }
+  const computed = /\bmComputedNightMode\s*=\s*(true|false)\b/.exec(output);
+  return computed ? computed[1] === 'true' : null;
+}
+
+function initThemeControl() {
+  const choices = {
+    system: { label: '跟随系统', icon: 'auto', next: 'light' },
+    light: { label: '浅色', icon: 'sun', next: 'dark' },
+    dark: { label: '深色', icon: 'moon', next: 'system' },
+  };
+  const button = $('themeBtn');
+  let revision = 0;
+
+  async function refreshSystemTheme() {
+    const request = ++revision;
+    if (themePreference !== 'system') return;
+    let dark = null;
+    try {
+      dark = parseSystemDark(await exec("dumpsys uimode | grep -E 'mCurUiMode|mComputedNightMode'", 5000));
+    } catch { /* Use the WebView preference when the system mode is unavailable. */ }
+    if (request !== revision) return;
+    if (dark !== null) writeThemeStorage('xpush.sysDark', dark ? '1' : '0');
+    applyTheme(dark ?? themeMedia.matches);
+  }
+
+  function select(pref) {
+    themePreference = pref;
+    applyPreferredTheme();
+    const choice = choices[pref];
+    button.innerHTML = svg(choice.icon, 20);
+    button.title = '外观：' + choice.label;
+    button.setAttribute('aria-label', button.title);
+    refreshSystemTheme();
+  }
+
+  button.onclick = () => {
+    const next = choices[themePreference].next;
+    writeThemeStorage('xpush.theme', next);
+    select(next);
+    toast(button.title);
+  };
+  window.addEventListener('storage', event => {
+    if (event.key === 'xpush.theme' || event.key === null) select(readThemePreference());
+  });
+  themeMedia.addEventListener('change', refreshSystemTheme);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshSystemTheme();
+  });
+  select(readThemePreference());
+}
+
 /* ---------- restart ---------- */
 $('restartBtn').onclick = async () => {
   if (!await confirmBox('重启推送服务？', '连接会断开几秒钟，期间的消息会在重连后补发。', '重启')) return;
@@ -913,6 +1015,7 @@ $('restartBtn').onclick = async () => {
 };
 
 /* ---------- boot ---------- */
+initThemeControl();
 $('mark').innerHTML = LOGO;
 $('restartBtn').innerHTML = svg('restart', 20);
 $('sendBtn').innerHTML = svg('send', 19) + '<span>发送测试通知</span>';

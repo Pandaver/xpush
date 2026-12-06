@@ -1,5 +1,7 @@
 /* XPush admin console. Porcelain white surfaces + cobalt accent (matches the app icon). */
 :root{
+  color-scheme:light;
+  --theme-selected:var(--surface);--bad-solid:#c62f2b;--checker-a:#a3a9b1;--checker-b:#b0b5bc;
   --bg:#f3f4f6;--surface:#fff;--surface-2:#f6f7f9;--surface-3:#eceef1;--line:#e4e7eb;--line-2:#d4d8de;
   --text:#14171c;--text-2:#525a66;--text-3:#858d98;
   --accent:#2a6ae0;--accent-hover:#1f5bd0;--accent-ink:#1f56c7;--accent-soft:#e8effd;
@@ -11,14 +13,16 @@
   --font:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
   --mono:ui-monospace,"JetBrains Mono","Cascadia Mono",Consolas,Menlo,monospace;
 }
-@media (prefers-color-scheme:dark){:root{
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --theme-selected:var(--line-2);--bad-solid:#cc3f3a;--checker-a:#5f646c;--checker-b:#6a6f77;
   --bg:#0c0d0f;--surface:#16181b;--surface-2:#1c1f23;--surface-3:#24282d;--line:#272b31;--line-2:#363b43;
   --text:#eceef1;--text-2:#a8afb9;--text-3:#717984;
-  --accent:#3b74e8;--accent-hover:#5084ee;--accent-ink:#80a8f6;--accent-soft:rgba(91,143,240,.16);
+  --accent:#376fe0;--accent-hover:#4a7fe9;--accent-ink:#80a8f6;--accent-soft:rgba(91,143,240,.16);
   --ok:#4fc48c;--ok-soft:rgba(79,196,140,.14);--warn:#e7a94f;--warn-soft:rgba(231,169,79,.14);--bad:#f27a73;--bad-soft:rgba(242,122,115,.15);--muted-soft:rgba(255,255,255,.07);
   --c-ok:#5b8ff0;--c-fail:#e0524f;--c-other:#7c8592;
-  --shadow:none;--shadow-lg:0 18px 48px rgba(0,0,0,.55);
-}}
+  --shadow:none;--shadow-lg:0 18px 48px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.06);
+}
 
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -50,8 +54,12 @@ code{background:var(--surface-3);padding:1px 6px;border-radius:6px;word-break:br
 .nav a{display:flex;align-items:center;gap:11px;height:40px;padding:0 12px;border-radius:10px;color:var(--text-2);font-weight:560}
 .nav a:hover{background:var(--surface-2);color:var(--text);text-decoration:none}
 .nav a.active{background:var(--accent-soft);color:var(--accent-ink)}
-.side-github{margin-top:auto}
-.login-github{margin-top:16px}
+.side-theme{display:flex;align-items:center;justify-content:space-between;min-height:40px;margin-top:auto;padding:0 12px;color:var(--text-3);font-weight:560}
+#theme-options{display:flex;padding:2px;border-radius:9px;background:var(--surface-3)}
+#theme-options button{display:grid;place-items:center;width:30px;height:26px;padding:0;border:0;border-radius:7px;background:none;color:var(--text-3);cursor:pointer}
+#theme-options button:hover{color:var(--text)}
+#theme-options button[aria-pressed=true]{background:var(--theme-selected);color:var(--text);box-shadow:var(--shadow)}
+.login-foot{display:flex;align-items:center;justify-content:center;gap:4px;margin-top:16px}
 .side-logout{display:flex;align-items:center;gap:11px;height:40px;padding:0 12px;border:0;border-radius:10px;background:none;color:var(--text-3);cursor:pointer;text-align:left;font-weight:560}
 .side-logout:hover{background:var(--surface-2);color:var(--text);text-decoration:none}
 .side-logout.active{background:var(--accent-soft);color:var(--accent-ink)}
@@ -84,7 +92,7 @@ code{background:var(--surface-3);padding:1px 6px;border-radius:6px;word-break:br
 .btn.primary:hover{background:var(--accent-hover)}
 .btn.danger{color:var(--bad)}
 .btn.danger:hover{background:var(--bad-soft);border-color:transparent}
-.btn.danger.solid{background:var(--bad);border-color:transparent;color:#fff}
+.btn.danger.solid{background:var(--bad-solid);border-color:transparent;color:#fff}
 .btn.danger.solid:hover{filter:brightness(1.06)}
 .btn.quiet{border-color:transparent;background:none;color:var(--text-2)}
 .btn.quiet:hover{background:var(--surface-3);color:var(--text)}
@@ -286,9 +294,10 @@ table.data tr:last-child td{border-bottom:0}
 .drop b{color:var(--text);font-weight:600}
 .drop small{font-size:12px}
 .drop img{max-width:72px;max-height:72px;border-radius:8px}
+.icon-prev,.drop img{background-color:var(--checker-a);background-image:conic-gradient(var(--checker-b) 25%,transparent 0 50%,var(--checker-b) 0 75%,transparent 0);background-size:16px 16px}
 .icon-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:14px}
 .icon-tile{display:flex;flex-direction:column;gap:10px;padding:12px}
-.icon-prev{display:grid;place-items:center;aspect-ratio:16/10;border-radius:10px;background-color:var(--surface-2);background-image:conic-gradient(var(--surface-3) 25%,transparent 0 50%,var(--surface-3) 0 75%,transparent 0);background-size:16px 16px}
+.icon-prev{display:grid;place-items:center;aspect-ratio:16/10;border-radius:10px}
 .icon-prev img{max-width:64px;max-height:64px}
 .icon-name{font:600 13px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .icon-meta{font-size:12px;color:var(--text-3)}
@@ -299,6 +308,7 @@ dialog.dlg{width:min(520px,calc(100vw - 32px));max-height:calc(100vh - 48px);pad
 dialog.dlg.wide{width:min(640px,calc(100vw - 32px))}
 dialog.dlg:focus{outline:none}
 dialog.dlg::backdrop{background:rgba(10,12,16,.45);backdrop-filter:blur(2px)}
+:root[data-theme=dark] dialog.dlg::backdrop{background:rgba(0,0,0,.6)}
 .dlg-box{display:flex;flex-direction:column;max-height:calc(100vh - 48px)}
 .dlg-head{display:flex;align-items:center;gap:8px;padding:18px 16px 4px 22px}
 .dlg-head h2{flex:1;font-size:17px;font-weight:650}
@@ -308,9 +318,9 @@ dialog.dlg::backdrop{background:rgba(10,12,16,.45);backdrop-filter:blur(2px)}
 .confirm-text b{color:var(--text)}
 
 /* ---------- toast ---------- */
-.toast{position:fixed;left:50%;bottom:28px;z-index:60;max-width:calc(100vw - 32px);padding:10px 16px;border-radius:12px;background:#1c2026;color:#fff;font-size:13.5px;box-shadow:var(--shadow-lg);opacity:0;transform:translate(-50%,12px);transition:opacity .18s,transform .18s;pointer-events:none}
+.toast{position:fixed;left:50%;bottom:28px;z-index:60;max-width:calc(100vw - 32px);padding:10px 16px;border-radius:12px;background:var(--text);color:var(--bg);font-size:13.5px;box-shadow:var(--shadow-lg);opacity:0;transform:translate(-50%,12px);transition:opacity .18s,transform .18s;pointer-events:none}
 .toast.show{opacity:1;transform:translate(-50%,0)}
-.toast.bad{background:#b22a26}
+.toast.bad{background:#b22a26;color:#fff}
 
 /* ---------- login ---------- */
 .login{display:grid;place-items:center;min-height:100vh;padding:24px;background:radial-gradient(1200px 600px at 50% -10%,var(--accent-soft),transparent 70%),var(--bg)}

@@ -43,6 +43,9 @@ function sv(tag, attrs, text) {
 }
 
 const ICONS = {
+  auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+  moon: '<path d="M20.5 14a9 9 0 0 1-10.5-10.5A9 9 0 1 0 20.5 14Z"/>',
   overview: '<rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/>',
   history: '<path d="M3 5h17M3 10h9M3 15h5"/><circle cx="16.5" cy="15.5" r="5.5"/><path d="M16.5 12.5v3l2 1.5"/>',
   tokens: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.8-9.8M17.5 5.5l3 3M15 8l2 2"/>',
@@ -435,7 +438,40 @@ function showApp() {
     if (S.page === 'overview' && document.visibilityState === 'visible' && !document.querySelector('dialog[open]')) showPage('overview', { quiet: true });
   }, 15000);
 }
+function initThemeControls() {
+  const choices = {
+    system: { label: '跟随系统', icon: 'auto', next: 'light' },
+    light: { label: '浅色', icon: 'sun', next: 'dark' },
+    dark: { label: '深色', icon: 'moon', next: 'system' },
+  };
+  const theme = window.xpTheme;
+  const group = $('theme-options');
+  const cycles = document.querySelectorAll('.theme-cycle');
+  for (const [pref, choice] of Object.entries(choices)) {
+    group.append(h('button', {
+      type: 'button', 'data-pref': pref, 'aria-label': choice.label, title: choice.label,
+      onclick: () => theme.set(pref),
+    }, icon(choice.icon, 16)));
+  }
+  function sync() {
+    const pref = theme.pref();
+    const label = '外观：' + choices[pref].label;
+    for (const button of group.children) button.setAttribute('aria-pressed', button.dataset.pref === pref);
+    for (const button of cycles) {
+      button.replaceChildren(icon(choices[pref].icon, 20));
+      button.title = label;
+      button.setAttribute('aria-label', label);
+    }
+  }
+  for (const button of cycles) button.addEventListener('click', () => {
+    theme.set(choices[theme.pref()].next);
+    toast(button.title);
+  });
+  window.addEventListener('xpush-theme-change', sync);
+  sync();
+}
 async function boot() {
+  initThemeControls();
   for (const el of [$('nav'), $('tabbar')]) {
     el.replaceChildren(...Object.entries(PAGES).filter(([, p]) => p.nav).map(([k, p]) => h('a', { href: '#/' + k, 'data-page': k }, icon(k, 20), h('span', {}, p.nav))));
   }
