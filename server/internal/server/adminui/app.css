@@ -321,6 +321,7 @@ dialog.dlg::backdrop{background:rgba(10,12,16,.45);backdrop-filter:blur(2px)}
 .update-status{display:inline-flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px 8px;margin-left:8px;vertical-align:middle}
 .update-status small{font-size:12.5px}
 .link-btn.update-link{color:var(--warn);font-size:12.5px}
+.page-intro .link-btn{font-size:inherit}
 .banner.update-banner{align-items:center;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
 .update-banner>.ic{margin-top:0}
 .update-banner-text{flex:1;min-width:0;font-weight:600}

@@ -1714,7 +1714,10 @@ const wsURL = () => `wss://${location.host}/ws`;
 function renderDevices() {
   const active = S.devices.filter(d => !d.revoked_at), revoked = S.devices.filter(d => d.revoked_at);
   const out = [h('p', { class: 'page-intro' }, '每台手机用自己的设备令牌连接服务器。添加设备后，把生成的配置填到手机上的 XPush 里。')];
-  if (S.module) out.push(h('p', { class: 'page-intro muted' }, `安装包模板 ${S.module.version} · ${fmtBytes(S.module.bytes)} · 更新于 ${fmtDate(S.module.updated_at)}`));
+  if (S.module) {
+    out.push(h('p', { class: 'page-intro muted' }, `安装包模板 ${S.module.version} · ${fmtBytes(S.module.bytes)} · 更新于 ${fmtDate(S.module.updated_at)}`,
+      S.module.public_update && [' · ', h('button', { type: 'button', class: 'link-btn', onclick: showUpgradePackage }, '下载升级包')]));
+  }
   else if (S.module === null) out.push(banner('warn', '服务器上还没有模块模板（', h('code', {}, 'data/module.zip'), '），添加设备后只能手动填写配置。'));
   out.push(active.length ? h('div', { class: 'dev-grid' }, active.map(deviceCard))
     : h('section', { class: 'card' }, empty('devices', '还没有设备', '添加一台手机，它才能收到推送。', btn('添加设备', { icon: 'plus', kind: 'primary', onClick: addDevice }))));
@@ -1755,8 +1758,11 @@ function olderVersion(installed, available) {
 function moduleVersion(client) {
   if (!client?.version) return h('span', { class: 'muted', title: client ? null : '0.9.0 之前的版本不上报版本' }, '未知');
   const available = S.module?.version;
-  return [versionLabel(client.version), available && olderVersion(client.version, available)
-    ? h('small', { class: 'upgrade-hint', title: '可以点“生成安装包”升级' }, '可升级到 ' + versionLabel(available)) : null];
+  if (!available || !olderVersion(client.version, available)) return versionLabel(client.version);
+  const label = '可升级到 ' + versionLabel(available);
+  return [versionLabel(client.version), S.module.public_update
+    ? h('button', { type: 'button', class: 'link-btn update-link upgrade-hint', title: '下载升级包，不会更换令牌', onclick: showUpgradePackage }, label)
+    : h('small', { class: 'upgrade-hint', title: '可以点“生成安装包”升级' }, label)];
 }
 function systemLabel(client) {
   const roots = { kernelsu: 'KernelSU', apatch: 'APatch', magisk: 'Magisk' };
@@ -1823,11 +1829,39 @@ function packagePanel(pkg, access) {
         h('li', {}, '用手机扫二维码下载安装包', pkg.version ? `（${pkg.version}）` : '', '；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
         h('li', {}, '打开 KernelSU 管理器 → 模块 → 从本地安装，选中刚下载的 zip。'),
         h('li', {}, '首次安装的手机重启后开始推送；已经装过 XPush 的手机装完立即改用新令牌。')),
+      pkg.update_json ? h('p', { class: 'field-hint' }, AUTO_UPDATE_NOTE)
+        : access.tls === 'pinned' && S.module?.public_update ? h('p', { class: 'field-hint' }, 'IP 直连的手机不能在 root 管理器里自动检查更新，以后升级时在设备页下载升级包。') : null,
       access.tls === 'pinned' && h('p', { class: 'field-hint' }, '请用 Chrome、Firefox 等浏览器打开下载链接。微信等应用内置浏览器可能无法从自签证书的网站下载。'),
       h('div', { class: 'form-actions' },
         h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
         btn('复制链接', { icon: 'copy', onClick: () => copy(url, '已复制下载链接') })),
       h('p', { class: 'field-hint' }, left, ' 安装包里含有设备令牌，装好后请删掉手机“下载”目录里的这个文件。')));
+}
+const AUTO_UPDATE_NOTE = '装好后，手机打开 root 管理器的模块列表就会检查 XPush 的更新，有新版本时点“更新”即可。';
+// The upgrade package holds no token, so one public link serves every phone. Only entries with a
+// certificate the phone trusts get updateJson: root managers reject the self-signed one.
+function showUpgradePackage() {
+  const access = S.server.access, mod = S.module;
+  if (!mod?.public_update) return;
+  let body;
+  if (access.error) body = banner('warn', accessErrors[access.error]);
+  else {
+    const auto = access.tls !== 'pinned';
+    const url = new URL('/module/update.zip' + (auto ? '?update_json=1' : ''), location.origin).href;
+    body = h('div', { class: 'pkg' },
+      h('div', { class: 'pkg-qr' }, qrSVG(url, 176, '升级包下载链接二维码')),
+      h('div', { class: 'stack pkg-main' },
+        h('ol', { class: 'steps' },
+          h('li', {}, '用手机扫二维码下载升级包；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
+          h('li', {}, '打开 root 管理器 → 模块 → 从本地安装，选中刚下载的 zip，装完重启手机。'),
+          h('li', {}, '升级包不含令牌，所有手机共用。手机上的服务器地址和令牌保持不变。')),
+        h('p', { class: 'field-hint' }, auto ? AUTO_UPDATE_NOTE
+          : '当前是 IP 直连入口，root 管理器不认自签证书，从这里装的手机不能在管理器里自动检查更新。有域名入口时，从那里打开后台下载的升级包可以。请用 Chrome、Firefox 等浏览器打开下载链接。'),
+        h('div', { class: 'form-actions' },
+          h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
+          btn('复制链接', { icon: 'copy', onClick: () => copy(url, '已复制下载链接') }))));
+  }
+  openDialog({ title: `模块升级包 ${versionLabel(mod.version)}`, wide: true, body, actions: [{ label: '完成', primary: true }] });
 }
 function showDeviceSecret(title, res) {
   const { access } = res;
