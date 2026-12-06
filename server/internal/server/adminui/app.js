@@ -8,6 +8,7 @@ const S = {
   server: null, pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, history: null, tokens: null, devices: null, icons: null,
   security: null, loginOpts: null, pendingPw: '', codeMode: 'totp',
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
+  update: undefined, updateBusy: false, updateErr: '', updateAt: 0, updateHidden: '',
 };
 
 /* ---------------- DOM helpers ---------------- */
@@ -324,7 +325,11 @@ const PAGES = {
   icons: { title: '图标', nav: '图标', ready: () => !!S.icons, load: loadIcons, render: renderIcons },
   security: { title: '账号安全', ready: () => !!S.security, load: loadSecurity, render: renderSecurity },
 };
-async function loadOverview() { S.overview = await api('GET', 'overview'); }
+async function loadOverview() {
+  S.overview = await api('GET', 'overview');
+  // Not awaited: GitHub may be slow or unreachable and must not hold up the overview.
+  if (!S.updateBusy && Date.now() - S.updateAt > UPDATE_RECHECK_MS) checkUpdate();
+}
 async function loadTokens() { S.tokens = (await api('GET', 'tokens')).tokens || []; }
 async function loadDevices() {
   const [list, mod] = await Promise.all([api('GET', 'devices'), api('GET', 'module').catch(e => (e.code === 'no_module' ? null : undefined))]);
@@ -954,7 +959,9 @@ function renderOverview() {
   const online = o.devices.filter(d => d.online).length;
   const rate = st.sent ? Math.min(1, st.delivered / st.sent) : null;
   const pct = rate == null ? ['—', ''] : [rate === 1 ? '100' : (rate * 100).toFixed(1), '%'];
+  const notice = updateBanner();
   return [
+    h('div', { id: 'update-banner', hidden: !notice.length }, notice),
     h('div', { class: 'tiles' },
       tile('24 小时发送', [fmtNum(st.sent), '条'], `送达 ${fmtNum(st.delivered)} · 失败 ${fmtNum(failed)}` + (st.removed ? ` · 发送前撤回 ${fmtNum(st.removed)}` : '')),
       tile('送达率', pct, pending ? `${pending} 条等待送达` : '没有积压', pending ? 'warn' : ''),
@@ -1115,7 +1122,7 @@ function serverCard(s) {
     : access.tls === 'pinned' ? '直连，按公钥指纹校验' : '经反代，按公共证书校验';
   return h('section', { class: 'card' }, cardHead('服务器'), h('div', { class: 'card-body' }, h('dl', { class: 'kv' },
     h('dt', {}, '当前地址'), h('dd', {}, address, !access.checked && h('small', { class: 'fingerprint-hint' }, fallbackNote)),
-    h('dt', {}, '版本'), h('dd', {}, `v${S.server.version}`),
+    h('dt', {}, '版本'), h('dd', {}, `v${S.server.version}`, updateStatus()),
     h('dt', {}, '公钥指纹'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.pin),
       btn('复制', { kind: 'sm', icon: 'copy', onClick: () => copy(S.server.pin, '已复制公钥指纹') })),
     h('dt', {}, '证书指纹'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.cert_sha256),
@@ -1124,6 +1131,187 @@ function serverCard(s) {
     h('dt', {}, '接口限流'), h('dd', {}, `每个令牌 ${fmtNum(s.rate_limit_per_min)} 次/分钟`),
     h('dt', {}, '队列上限'), h('dd', {}, `每台设备 ${fmtNum(s.queue_limit)} 条`),
     h('dt', {}, '数据库'), h('dd', {}, fmtBytes(s.db_bytes)))));
+}
+
+/* ---------------- update check ---------------- */
+// The server asks GitHub for new releases only when this page requests it and caches the
+// answer, so the overview fires one request per load at most once an hour.
+const UPDATE_RECHECK_MS = 3600000;
+const UPDATE_DISMISSED_KEY = 'xpush.updateDismissed';
+const updateErrors = { network: '连不上 GitHub', rate_limited: 'GitHub 限制了这台服务器的查询次数，稍后再试', bad_response: 'GitHub 返回的内容无法识别' };
+async function checkUpdate(refresh = false) {
+  if (S.updateBusy) return;
+  S.updateBusy = true;
+  S.updateErr = '';
+  syncUpdate();
+  try {
+    S.update = await api('GET', refresh ? 'update?refresh=1' : 'update');
+  } catch (e) {
+    S.updateErr = errText(e);
+    if (S.update === undefined) S.update = null;
+  } finally {
+    S.updateBusy = false;
+    S.updateAt = Date.now();
+    syncUpdate();
+  }
+}
+// Status after the version number. Nothing is shown until the first answer arrives, so a
+// server with the check turned off never flashes a "checking" note.
+function updateStatus() {
+  const note = h('span', { class: 'update-note' });
+  const check = btn('检查', { kind: 'sm', icon: 'rotate', title: '向 GitHub 查询新版本', onClick: () => checkUpdate(true) });
+  const el = h('span', { class: 'update-status', id: 'update-status' }, note, check);
+  fillUpdateStatus(el);
+  return el;
+}
+function fillUpdateStatus(el) {
+  const u = S.update, [note, check] = el.children;
+  el.hidden = u === undefined || u?.enabled === false;
+  // Stay enabled while busy so keyboard focus is kept; checkUpdate ignores repeated clicks.
+  check.classList.toggle('busy', S.updateBusy);
+  check.setAttribute('aria-disabled', String(S.updateBusy));
+  if (S.updateBusy) note.replaceChildren(h('small', { class: 'muted' }, '正在检查更新…'));
+  else if (u?.newer && u.latest) note.replaceChildren(h('button', { type: 'button', class: 'link-btn update-link', onclick: showUpdate }, '有新版本 ' + versionLabel(u.latest)));
+  else if (S.updateErr || u?.error) note.replaceChildren(h('small', { class: 'muted', title: S.updateErr || updateErrors[u.error] || u.error }, '检查更新失败'));
+  else note.replaceChildren(h('small', { class: 'muted' }, '已是最新'));
+}
+function updateDismissed(version) {
+  if (S.updateHidden === version) return true;
+  try { return localStorage.getItem(UPDATE_DISMISSED_KEY) === version; } catch { return false; }
+}
+function updateBanner() {
+  const u = S.update;
+  if (!u?.newer || !u.latest || updateDismissed(u.latest)) return [];
+  return [h('div', { class: 'banner update-banner' }, icon('info'),
+    h('span', { class: 'update-banner-text' }, `XPush ${versionLabel(u.latest)} 已发布`),
+    btn('查看更新', { kind: 'sm primary', onClick: showUpdate }),
+    h('button', { type: 'button', class: 'icon-btn', title: '不再提示这个版本', 'aria-label': '不再提示这个版本', onclick: () => dismissUpdate(u.latest) }, icon('x', 16)))];
+}
+function dismissUpdate(version) {
+  S.updateHidden = version;
+  try { localStorage.setItem(UPDATE_DISMISSED_KEY, version); } catch { /* Hidden for this page only. */ }
+  syncUpdate();
+}
+// Update the overview in place: a full repaint would reset the cards' state.
+function syncUpdate() {
+  const status = $('update-status');
+  if (status) fillUpdateStatus(status);
+  const slot = $('update-banner');
+  if (slot) {
+    const kids = updateBanner();
+    slot.replaceChildren(...kids);
+    slot.hidden = !kids.length;
+  }
+}
+function showUpdate() {
+  const u = S.update;
+  if (!u?.newer || !u.latest) return;
+  const releases = (u.releases || []).filter(r => r && r.version);
+  const body = [];
+  if (releases.length > 1) {
+    body.push(h('p', { class: 'confirm-text' }, `当前是 ${versionLabel(u.current)}，之后发布了 ${releases.length} 个版本，升级前请逐个看各版本的说明。`));
+  }
+  for (const r of releases) {
+    body.push(h('section', { class: 'release' },
+      h('header', { class: 'release-head' }, h('h3', {}, versionLabel(r.version)),
+        r.published_at ? h('small', {}, fmtDate(r.published_at)) : null,
+        /^https:\/\//.test(r.url || '') ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer' }, '在 GitHub 查看') : null),
+      h('div', { class: 'md' }, r.notes ? mdNodes(r.notes, r.version) : h('p', { class: 'muted' }, '这个版本没有写说明。'))));
+  }
+  body.push(h('section', { class: 'release' },
+    h('header', { class: 'release-head' }, h('h3', {}, '升级方法')),
+    codeBox('docker compose pull\ndocker compose up -d'),
+    h('p', { class: 'field-hint' }, '在服务器上 docker-compose.yml 所在目录运行。升级前先备份 data 目录，数据库升级后不能直接回退到旧版本。用源码构建部署的，拉取新代码后运行 docker compose up -d --build。')));
+  openDialog({ title: `更新到 ${versionLabel(u.latest)}`, wide: true, body, actions: [{ label: '关闭', primary: true }] });
+}
+
+// Release notes are a CHANGELOG.md section fetched from the network. Render only the
+// Markdown subset that file uses and build the nodes directly: nothing is parsed as HTML.
+function mdNodes(src, version) {
+  const base = /^\d+\.\d+\.\d+$/.test(version || '') ? `https://github.com/Pandaver/xpush/blob/v${version}/` : null;
+  const out = [];
+  let para = null, lists = [], fence = null, blank = false;
+  for (const line of String(src ?? '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n')) {
+    if (fence) {
+      const end = /^ {0,3}(`{3,}|~{3,}) *$/.exec(line);
+      if (end && end[1][0] === fence.mark[0] && end[1].length >= fence.mark.length) fence = null;
+      else { fence.lines.push(line); fence.pre.textContent = fence.lines.join('\n'); }
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      fence = { mark: open[1], lines: [], pre: h('pre', {}) };
+      out.push(fence.pre);
+      para = null; lists = []; blank = false;
+      continue;
+    }
+    if (!line.trim()) { para = null; blank = true; continue; }
+    const head = /^ {0,3}(#{1,6}) +(.*?)(?: +#+)? *$/.exec(line);
+    const item = /^( *)[-*+] +(.*)$/.exec(line);
+    if (head) {
+      out.push(h('h4', {}, mdInline(head[2], base)));
+      para = null; lists = [];
+    } else if (item) {
+      const indent = item[1].length;
+      let top = lists.at(-1);
+      if (top && top.li && indent >= top.indent + 2) {
+        const ul = h('ul', {});
+        top.li.append(ul);
+        lists.push(top = { indent, ul, li: null });
+      } else {
+        while (lists.length > 1 && indent < lists.at(-1).indent) lists.pop();
+        top = lists.at(-1);
+        if (!top) {
+          const ul = h('ul', {});
+          out.push(ul);
+          lists.push(top = { indent, ul, li: null });
+        }
+      }
+      top.li = h('li', {}, mdInline(item[2], base));
+      top.ul.append(top.li);
+      para = null;
+    } else if (lists.length && (!blank || /^ {2,}/.test(line))) {
+      // Continuation of a list item: indented lines go to the item they are indented under,
+      // an unindented line right after an item continues that item.
+      const lead = line.length - line.trimStart().length;
+      const target = lead ? [...lists].reverse().find(l => lead > l.indent) || lists[0] : lists.at(-1);
+      const kids = mdInline(line.trim(), base);
+      if (blank) target.li.append(h('p', {}, kids));
+      else target.li.append(' ', ...kids);
+    } else {
+      lists = [];
+      if (para) para.append(' ', ...mdInline(line.trim(), base));
+      else out.push(para = h('p', {}, mdInline(line.trim(), base)));
+    }
+    blank = false;
+  }
+  return out;
+}
+function mdInline(text, base) {
+  const out = [], re = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^\s()]+)\)/g;
+  let at = 0;
+  for (let m; (m = re.exec(text));) {
+    out.push(text.slice(at, m.index));
+    if (m[1] != null) out.push(h('b', {}, mdInline(m[1], base)));
+    else if (m[2] != null) out.push(h('code', {}, m[2]));
+    else {
+      const href = mdLink(m[4], base);
+      out.push(href ? h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, m[3]) : m[3]);
+    }
+    at = re.lastIndex;
+  }
+  out.push(text.slice(at));
+  return out.filter(x => x !== '');
+}
+// https links as written; repository-relative links (CHANGELOG.md uses docs/…) point at the
+// release's files on GitHub; any other scheme stays plain text.
+function mdLink(url, base) {
+  if (/^https:\/\/[^\s]+$/i.test(url)) return url;
+  if (!base || /^[a-z][a-z0-9+.-]*:|^[/\\#]/i.test(url)) return null;
+  try {
+    const href = new URL(url, base).href;
+    return href.startsWith('https://github.com/Pandaver/xpush/') ? href : null;
+  } catch { return null; }
 }
 
 /* 24 hourly stacked columns: delivered / failed / unconfirmed. */
