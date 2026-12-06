@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,11 +26,8 @@ type moduleInfo struct {
 type moduleTemplate struct {
 	info       moduleInfo
 	archive    *zip.Reader
-	properties string
+	properties []byte
 	changelog  *zip.File
-
-	updatesMu sync.Mutex
-	updates   []cachedModuleZIP
 }
 
 type moduleCache struct {
@@ -100,7 +98,15 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 	var prop *zip.File
 	var changelog *zip.File
 	var rawBytes uint64
+	seen := make(map[string]bool, len(archive.File))
 	for _, entry := range archive.File {
+		name := strings.TrimSuffix(entry.Name, "/")
+		clean := path.Clean(entry.Name)
+		if clean != name || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") ||
+			path.IsAbs(entry.Name) || strings.Contains(entry.Name, `\`) || seen[clean] {
+			return nil
+		}
+		seen[clean] = true
 		// Copy uses raw streams. Reject truncated or overlapping payloads
 		// that would let those streams exceed the size of the input archive.
 		offset, err := entry.DataOffset()
@@ -110,9 +116,6 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 		}
 		rawBytes += entry.CompressedSize64
 		if entry.Name == "module.prop" {
-			if prop != nil {
-				return nil
-			}
 			prop = entry
 		} else if entry.Name == "changelog.md" {
 			changelog = entry
@@ -131,14 +134,15 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 		return nil
 	}
 	var id, version, code string
-	var clean strings.Builder
+	var clean bytes.Buffer
 	for line := range strings.Lines(strings.ReplaceAll(string(properties), "\r\n", "\n")) {
-		if strings.HasPrefix(line, "updateJson=") {
+		key, value, assigned := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		if assigned && key == "updateJson" {
 			continue
 		}
 		clean.WriteString(line)
-		key, value, _ := strings.Cut(line, "=")
-		switch strings.TrimSpace(key) {
+		switch key {
 		case "id":
 			id = strings.TrimSpace(value)
 		case "version":
@@ -147,45 +151,49 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 			code = strings.TrimSpace(value)
 		}
 	}
-	versionCode, err := strconv.ParseInt(code, 10, 64)
-	if id != "xpush" || version == "" || err != nil {
+	versionCode, err := strconv.ParseInt(code, 10, 32)
+	if id != "xpush" || version == "" || err != nil || versionCode < 1 {
 		return nil
 	}
 	return &moduleTemplate{
 		info:       moduleInfo{Version: version, VersionCode: versionCode, Bytes: file.Size(), UpdatedAt: file.ModTime().UnixMilli()},
 		archive:    archive,
-		properties: clean.String(),
+		properties: clean.Bytes(),
 		changelog:  changelog,
 	}
 }
 
-func (m *moduleTemplate) build(updateJSON *string, link *packageLink) ([]byte, error) {
+func (m *moduleTemplate) buildPackage(link *packageLink) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.Grow(int(m.info.Bytes))
-	w := zip.NewWriter(&buf)
+	if err := m.writeZIP(&buf, link.updateJSON, link); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (m *moduleTemplate) writeZIP(dst io.Writer, updateJSON *string, link *packageLink) error {
+	w := zip.NewWriter(dst)
 	for _, entry := range m.archive.File {
 		switch entry.Name {
 		case "preset.toml":
 			continue
 		case "module.prop":
 			if err := m.writeProperties(w, entry.FileHeader, updateJSON); err != nil {
-				return nil, err
+				return err
 			}
 		default:
 			if err := w.Copy(entry); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	if link != nil {
 		if err := link.writePreset(w); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return w.Close()
 }
 
 func (m *moduleTemplate) writeProperties(w *zip.Writer, header zip.FileHeader, updateJSON *string) error {
@@ -195,11 +203,11 @@ func (m *moduleTemplate) writeProperties(w *zip.Writer, header zip.FileHeader, u
 	if err != nil {
 		return err
 	}
-	if _, err := io.WriteString(dst, m.properties); err != nil || updateJSON == nil {
+	if _, err := dst.Write(m.properties); err != nil || updateJSON == nil {
 		return err
 	}
 	line := "updateJson=" + *updateJSON + "\n"
-	if !strings.HasSuffix(m.properties, "\n") {
+	if !bytes.HasSuffix(m.properties, []byte("\n")) {
 		line = "\n" + line
 	}
 	_, err = io.WriteString(dst, line)

@@ -27,17 +27,23 @@ import (
 const properties = "id=xpush\r\nupdateJson=obsolete\r\nversion=v0.2.3\r\nversionCode=6\r\n"
 const cleanProperties = "id=xpush\nversion=v0.2.3\nversionCode=6\n"
 
+type zipEntry struct{ name, data string }
+
 func moduleZIP(t *testing.T, prop string, notes ...string) []byte {
 	t.Helper()
-	var buf bytes.Buffer
-	w := zip.NewWriter(&buf)
-	type entry struct{ name, data string }
-	entries := []entry{
+	entries := []zipEntry{
 		{"module.prop", prop}, {"bin/xpushd", "\x00\xffbinary"}, {"preset.toml", "obsolete"},
 	}
 	if len(notes) != 0 {
-		entries = append(entries, entry{"changelog.md", notes[0]})
+		entries = append(entries, zipEntry{"changelog.md", notes[0]})
 	}
+	return templateZIP(t, entries...)
+}
+
+func templateZIP(t *testing.T, entries ...zipEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
 	for _, entry := range entries {
 		header := &zip.FileHeader{Name: entry.name, Method: zip.Deflate, Modified: time.Unix(1700000001, 0)}
 		header.SetMode(0755)

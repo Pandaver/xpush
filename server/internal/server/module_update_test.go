@@ -4,10 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -42,8 +43,8 @@ func TestPublicModule(t *testing.T) {
 	for _, path := range paths {
 		a.call(t, "GET", path, "", 404)
 	}
-	const extraProp = "\r\n updateJson=keep\r\nupdateJson=remove\r\n# comment  "
-	const extraClean = "\n updateJson=keep\n# comment  "
+	const extraProp = "\r\n updateJson=old\r\n\tupdateJson \t=old\r\nupdateJson =old\r\nxupdateJson=keep\r\n# updateJson=keep  "
+	const extraClean = "\nxupdateJson=keep\n# updateJson=keep  "
 	template := moduleZIP(t, properties+extraProp, "更新\r\n")
 	writeModule(t, a.app.cfg.ModulePath, template, time.Now())
 	for _, path := range paths {
@@ -137,39 +138,99 @@ func TestModuleChangelogLimit(t *testing.T) {
 	}
 }
 
-func TestModuleZIPCache(t *testing.T) {
+func TestModuleEntryNames(t *testing.T) {
 	a := packageAdmin(t)
-	path := a.app.cfg.ModulePath
-	now := time.Now()
-	writeModule(t, path, moduleZIP(t, properties), now)
-	module := a.app.moduleTemplate()
-	get := func(host string, withUpdateJSON bool) []byte {
-		t.Helper()
-		data, err := module.updateZIP(host, withUpdateJSON)
-		if err != nil {
-			t.Fatal(err)
+	for i, tc := range []struct {
+		names  []string
+		status int
+	}{
+		{[]string{"bin/", "bin/xpushd", "a..b"}, 200},
+		{[]string{"/preset.toml"}, 404},
+		{[]string{`bin\xpushd`}, 404},
+		{[]string{"./preset.toml"}, 404},
+		{[]string{"a//b"}, 404},
+		{[]string{"bin//"}, 404},
+		{[]string{"bin/../preset.toml"}, 404},
+		{[]string{"../a"}, 404},
+		{[]string{".."}, 404},
+		{[]string{"module.prop"}, 404},
+		{[]string{"changelog.md", "changelog.md"}, 404},
+		{[]string{"other", "other/"}, 404},
+		{[]string{"bin/", "bin/"}, 404},
+	} {
+		t.Run(strings.Join(tc.names, ","), func(t *testing.T) {
+			entries := []zipEntry{{"module.prop", properties}}
+			for _, name := range tc.names {
+				entries = append(entries, zipEntry{name, ""})
+			}
+			writeModule(t, a.app.cfg.ModulePath, templateZIP(t, entries...), time.Unix(int64(i+1), 0))
+			a.call(t, "GET", "/module/update.json", "", tc.status)
+		})
+	}
+}
+
+func TestModuleVersionCodeRange(t *testing.T) {
+	a := packageAdmin(t)
+	for i, tc := range []struct {
+		code   string
+		status int
+	}{
+		{"-1", 404}, {"0", 404}, {"1", 200}, {"2147483647", 200}, {"2147483648", 404},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			prop := strings.Replace(properties, "versionCode=6", "versionCode="+tc.code, 1)
+			writeModule(t, a.app.cfg.ModulePath, moduleZIP(t, prop), time.Unix(int64(i+1), 0))
+			w := a.call(t, "GET", "/module/update.json", "", tc.status)
+			if tc.status == 200 {
+				fields := decode[map[string]json.RawMessage](t, w.Body.Bytes())
+				if string(fields["versionCode"]) != tc.code {
+					t.Fatalf("versionCode = %s, want %s", fields["versionCode"], tc.code)
+				}
+			}
+		})
+	}
+}
+
+type zipResponseRecorder struct {
+	*httptest.ResponseRecorder
+	writes, largestWrite int
+}
+
+func (w *zipResponseRecorder) Write(p []byte) (int, error) {
+	w.writes++
+	w.largestWrite = max(w.largestWrite, len(p))
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestModuleZIPStreaming(t *testing.T) {
+	a := packageAdmin(t)
+	payload := make([]byte, 1<<20)
+	rand.Read(payload)
+	data := templateZIP(t, zipEntry{"module.prop", properties}, zipEntry{"bin/xpushd", string(payload)})
+	writeModule(t, a.app.cfg.ModulePath, data, time.Now())
+	for _, tc := range []struct{ host, query, updateLine string }{
+		{"push.example", "?update_json=1", "updateJson=https://push.example/module/update.json\n"},
+		{"[::1]:8443", "?update_json=1", "updateJson=https://[::1]:8443/module/update.json\n"},
+		{"push.example", "", ""},
+		{"[::1]:8443", "?update_json=0", ""},
+	} {
+		target := "https://" + tc.host + "/module/update.zip" + tc.query
+		get := &zipResponseRecorder{ResponseRecorder: httptest.NewRecorder()}
+		a.app.ServeHTTP(get, httptest.NewRequest("GET", target, nil))
+		head := &zipResponseRecorder{ResponseRecorder: httptest.NewRecorder()}
+		a.app.ServeHTTP(head, httptest.NewRequest("HEAD", target, nil))
+		size := int64(get.Body.Len())
+		if get.Code != 200 || head.Code != 200 || head.writes != 0 ||
+			head.Result().ContentLength != size || get.Result().ContentLength != size {
+			t.Fatal("incorrect streaming GET/HEAD response", target)
 		}
-		return data
-	}
-	first := get("one", true)
-	if &first[0] != &get("one", true)[0] || bytes.Equal(first, get("one", false)) || bytes.Equal(first, get("two", true)) {
-		t.Fatal("incorrect reuse of cached variants")
-	}
-	for i := range 10 {
-		get(fmt.Sprintf("host%d", i), true)
-		if len(module.updates) > 8 {
-			t.Fatal("cache exceeded limit")
+		if get.writes < 2 || get.largestWrite >= len(payload) {
+			t.Fatalf("expected incremental ZIP writes, got %d writes, largest %d bytes", get.writes, get.largestWrite)
 		}
-	}
-	if &first[0] == &get("one", true)[0] {
-		t.Fatal("oldest variant retained")
-	}
-	writeModule(t, path, moduleZIP(t, properties+"comment=changed"), now.Add(time.Second))
-	w := a.call(t, "GET", "/module/update.zip?update_json=1", "", 200, asHost("one"))
-	if !strings.Contains(entryText(t, archiveFiles(t, w.Body.Bytes())[0]), "comment=changed\n") {
-		t.Fatal("served stale archive after same-version template replacement")
-	}
-	if a.app.moduleTemplate() == module || len(a.app.moduleTemplate().updates) != 1 {
-		t.Fatal("template replacement retained the old cache")
+		files := archiveFiles(t, get.Body.Bytes())
+		if len(files) != 2 || files[0].Name != "module.prop" || entryText(t, files[0]) != cleanProperties+tc.updateLine ||
+			files[1].Name != "bin/xpushd" || entryText(t, files[1]) != string(payload) {
+			t.Fatal("incorrect streamed ZIP", target)
+		}
 	}
 }

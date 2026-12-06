@@ -170,7 +170,7 @@ func (s *Server) downloadPackage(w http.ResponseWriter, r *http.Request) {
 		packageError(w, r, 503, "服务器上没有可用的模块模板。")
 		return
 	}
-	data, err := module.build(link.updateJSON, link)
+	data, err := module.buildPackage(link)
 	if err != nil {
 		s.log.Warn("module_template_invalid")
 		packageError(w, r, 503, "服务器上没有可用的模块模板。")

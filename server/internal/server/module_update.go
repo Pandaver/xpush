@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -17,7 +16,6 @@ const (
 	moduleManifestPath  = "/module/update.json"
 	moduleZIPPath       = "/module/update.zip"
 	moduleChangelogPath = "/module/changelog.md"
-	maxCachedModuleZIPs = 8
 	maxModuleChangelog  = 64 << 10
 )
 
@@ -52,35 +50,35 @@ func validModuleHost(host string) bool {
 	return true
 }
 
-type cachedModuleZIP struct {
-	host           string
-	withUpdateJSON bool
-	data           []byte
+type byteCount int64
+
+func (n *byteCount) Write(p []byte) (int, error) {
+	*n += byteCount(len(p))
+	return len(p), nil
 }
 
-// The cache belongs to a single template revision. Replacing the template also
-// replaces its cache, even when module.prop still reports the same version.
-func (m *moduleTemplate) updateZIP(host string, withUpdateJSON bool) ([]byte, error) {
-	m.updatesMu.Lock()
-	defer m.updatesMu.Unlock()
-	for _, entry := range m.updates {
-		if entry.host == host && entry.withUpdateJSON == withUpdateJSON {
-			return entry.data, nil
+func (m *moduleTemplate) serveUpdateZIP(w http.ResponseWriter, r *http.Request) {
+	var updateJSON *string
+	if r.URL.Query().Get("update_json") == "1" {
+		updateJSON = new(moduleManifestURL(r.Host))
+	}
+	// Both passes use the same immutable template and properties.
+	var size byteCount
+	if err := m.writeZIP(&size, updateJSON, nil); err != nil {
+		packageError(w, r, 404, "no_module")
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Length", strconv.FormatInt(int64(size), 10))
+	h.Set("Content-Type", "application/zip")
+	filename := "xpush-" + unsafeVersionChar.ReplaceAllString(m.info.Version, "-") + ".zip"
+	h.Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	if r.Method == http.MethodGet {
+		if err := m.writeZIP(w, updateJSON, nil); err != nil {
+			// The response has started. Terminate the incomplete transfer.
+			panic(http.ErrAbortHandler)
 		}
 	}
-	var updateJSON *string
-	if withUpdateJSON {
-		updateJSON = new(moduleManifestURL(host))
-	}
-	data, err := m.build(updateJSON, nil)
-	if err != nil {
-		return nil, err
-	}
-	if len(m.updates) == maxCachedModuleZIPs {
-		m.updates = slices.Delete(m.updates, 0, 1)
-	}
-	m.updates = append(m.updates, cachedModuleZIP{host, withUpdateJSON, data})
-	return data, nil
 }
 
 func (m *moduleTemplate) changelogText() ([]byte, error) {
@@ -140,12 +138,8 @@ func (s *Server) publicModule(w http.ResponseWriter, r *http.Request) {
 		data, err = module.changelogText()
 		h.Set("Content-Type", "text/markdown; charset=utf-8")
 	case moduleZIPPath:
-		data, err = module.updateZIP(r.Host, r.URL.Query().Get("update_json") == "1")
-		if err == nil {
-			filename := "xpush-" + unsafeVersionChar.ReplaceAllString(module.info.Version, "-") + ".zip"
-			h.Set("Content-Disposition", `attachment; filename="`+filename+`"`)
-			h.Set("Content-Type", "application/zip")
-		}
+		module.serveUpdateZIP(w, r)
+		return
 	}
 	if err != nil {
 		packageError(w, r, 404, "no_module")
