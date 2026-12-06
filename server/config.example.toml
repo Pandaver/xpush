@@ -5,6 +5,9 @@ mode = "direct"
 rate_limit_per_min = 120
 queue_limit = 1000
 
+# 打开后台时向 GitHub 查询新版本。服务器不能访问外网或不想让 GitHub 看到服务器 IP 时设为 false。
+# update_check = true
+
 # 可选。默认在服务启动后 30 分钟内打开网页设置密码，哈希存入数据库。
 # 如需由配置管理密码，用 xpush-server hash-password 生成完整值后取消注释。
 # 配置优先于数据库；启用此项后只能在配置文件中修改密码。

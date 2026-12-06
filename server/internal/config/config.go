@@ -35,12 +35,13 @@ type Config struct {
 	Listen            string       `toml:"listen"`
 	RateLimit         int          `toml:"rate_limit_per_min"`
 	QueueLimit        int          `toml:"queue_limit"`
+	UpdateCheck       bool         `toml:"update_check"`
 	API               []Credential `toml:"api_tokens"`
 	Devices           []Device     `toml:"devices"`
 }
 
 func Load(path string) (Config, error) {
-	c := Config{Mode: ModeDirect, BuiltinModulePath: "/usr/local/share/xpush/module.zip", Listen: ":8443", RateLimit: 120, QueueLimit: 1000}
+	c := Config{Mode: ModeDirect, BuiltinModulePath: "/usr/local/share/xpush/module.zip", Listen: ":8443", RateLimit: 120, QueueLimit: 1000, UpdateCheck: true}
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return Config{}, errors.New("cannot read configuration")

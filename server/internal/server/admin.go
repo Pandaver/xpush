@@ -99,7 +99,7 @@ func matchAdmin(path string) adminRoute {
 		switch route.endpoint {
 		case "login", "logout", "send", "cancel", "setup", "password", "login-options", "totp", "passkeys":
 			route.methods = "POST"
-		case "session", "overview", "history", "icons", "module", "server", "security":
+		case "session", "overview", "history", "icons", "module", "server", "security", "update":
 			route.methods = "GET"
 		case "devices", "tokens":
 			route.methods = "GET, POST"
@@ -245,6 +245,8 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		})
 	case "overview":
 		s.overview(w, r)
+	case "update":
+		s.adminUpdate(w, r)
 	case "history":
 		s.history(w, r)
 	case "module":

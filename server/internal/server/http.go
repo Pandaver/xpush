@@ -68,6 +68,7 @@ type Server struct {
 	dialContext func(context.Context, string, string) (net.Conn, error)
 	rootPool    func() (*x509.CertPool, error)
 	accessCache accessCache
+	updates     updateChecker
 }
 
 func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
@@ -76,6 +77,12 @@ func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 	s.challenges.used = make(map[string]int64)
 	s.dialContext = (&net.Dialer{}).DialContext
 	s.rootPool = x509.SystemCertPool
+	s.updates.url = githubReleasesURL
+	s.updates.client = &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     http.DefaultTransport.(*http.Transport).Clone(),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	ctx := context.Background()
 	encoded, source := c.AdminPasswordHash, "config"
 	var err error
