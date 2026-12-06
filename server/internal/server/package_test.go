@@ -24,16 +24,22 @@ import (
 	"xpush/server/internal/tlsidentity"
 )
 
-const properties = "id=xpush\r\nversion=v0.2.3\r\nversionCode=6\r\n"
+const properties = "id=xpush\r\nupdateJson=obsolete\r\nversion=v0.2.3\r\nversionCode=6\r\n"
+const cleanProperties = "id=xpush\nversion=v0.2.3\nversionCode=6\n"
 
-func moduleZIP(t *testing.T, prop string) []byte {
+func moduleZIP(t *testing.T, prop string, notes ...string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
-	for _, entry := range []struct{ name, data string }{
+	type entry struct{ name, data string }
+	entries := []entry{
 		{"module.prop", prop}, {"bin/xpushd", "\x00\xffbinary"}, {"preset.toml", "obsolete"},
-	} {
-		header := &zip.FileHeader{Name: entry.name, Method: zip.Deflate}
+	}
+	if len(notes) != 0 {
+		entries = append(entries, entry{"changelog.md", notes[0]})
+	}
+	for _, entry := range entries {
+		header := &zip.FileHeader{Name: entry.name, Method: zip.Deflate, Modified: time.Unix(1700000001, 0)}
 		header.SetMode(0755)
 		dst, err := w.CreateHeader(header)
 		if err != nil {
@@ -71,6 +77,7 @@ func packageAdmin(t *testing.T) *adminClient {
 		t.Fatal("module must be next to the selected config", err)
 	}
 	a.app.cfg.ModulePath = cfg.ModulePath
+	a.app.cfg.ModuleUpdate = cfg.ModuleUpdate
 	a.app.cfg.Mode = "proxy"
 	return a
 }
@@ -197,7 +204,7 @@ func rawEntry(t *testing.T, f *zip.File) []byte {
 	return data
 }
 
-func checkPackage(t *testing.T, w *httptest.ResponseRecorder, template []byte, filename, addr, secret, pin string) {
+func checkPackage(t *testing.T, w *httptest.ResponseRecorder, template []byte, filename, addr, secret, pin, updateURL string) {
 	t.Helper()
 	if w.Header().Get("Content-Disposition") != `attachment; filename="xpush-`+filename+`.zip"` ||
 		w.Header().Get("Content-Type") != "application/zip" || w.Header().Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
@@ -210,6 +217,16 @@ func checkPackage(t *testing.T, w *httptest.ResponseRecorder, template []byte, f
 	for i, f := range dst {
 		if f.Name != src[i].Name {
 			t.Fatal("missing ZIP entry")
+		}
+		if f.Name == "module.prop" {
+			want := cleanProperties
+			if updateURL != "" {
+				want += "updateJson=" + updateURL + "\n"
+			}
+			if entryText(t, f) != want || f.Mode() != src[i].Mode() || !f.Modified.Equal(src[i].Modified) {
+				t.Fatal("incorrect module.prop or metadata")
+			}
+			continue
 		}
 		if f.Name != "preset.toml" {
 			if !bytes.Equal(rawEntry(t, f), rawEntry(t, src[i])) || f.Mode() != src[i].Mode() || f.Method != src[i].Method {
@@ -256,7 +273,7 @@ func TestPackageDeviceLifecycle(t *testing.T) {
 			download(t, a.app, "GET", previous.URL, 404)
 		}
 		addr := "wss://push.example:8443/ws"
-		checkPackage(t, download(t, a.app, "GET", p.URL, 200), data, "phone", addr, token, "")
+		checkPackage(t, download(t, a.app, "GET", p.URL, 200), data, "phone", addr, token, "", "https://push.example:8443/module/update.json")
 		secrets = append(secrets, token, strings.TrimPrefix(p.URL, "/pkg/"))
 		previous = p
 	}
@@ -293,7 +310,7 @@ func TestPackageRetriesAndExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &Server{cfg: config.Config{ModulePath: path}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 		issue := func() string {
-			return s.links.issue("old./设备", "wss://example/ws", token(), "v0.2.3", nil, time.Now()).URL
+			return s.links.issue("old./设备", "wss://example/ws", token(), "v0.2.3", nil, nil, time.Now()).URL
 		}
 		p := issue()
 		download(t, s, "POST", p, 405)
@@ -382,7 +399,7 @@ func TestPackageCapacityAndCleanup(t *testing.T) {
 	var keys []string
 	for i := range 1001 {
 		at := now.Add(time.Duration(i-1000) * time.Millisecond)
-		p := a.app.links.issue(strconv.Itoa(i), "", token(), "test", nil, at)
+		p := a.app.links.issue(strconv.Itoa(i), "", token(), "test", nil, nil, at)
 		keys = append(keys, config.Digest(strings.TrimPrefix(p.URL, "/pkg/")))
 	}
 	links := a.app.links.byHash
@@ -481,6 +498,7 @@ func TestServerInfoAndDevicePin(t *testing.T) {
 				id := fmt.Sprintf("phone%d", i)
 				var previousToken string
 				for _, reset := range []bool{false, true} {
+					a.app.cfg.ModuleUpdate = !reset
 					path, body, status := "/admin/api/devices", fmt.Sprintf(`{"id":%q}`, id), 201
 					if reset {
 						path, body, status = path+"/"+id+"/reset", "", 200
@@ -515,9 +533,20 @@ func TestServerInfoAndDevicePin(t *testing.T) {
 					if offer == nil {
 						t.Fatal("missing package")
 					}
-					// A download must use the pin captured at issuance.
+					var wantUpdate *string
+					var updateURL string
+					if a.app.cfg.ModuleUpdate && tc.kind == "ca" {
+						updateURL = "https://" + tc.host + "/module/update.json"
+						wantUpdate = &updateURL
+					}
+					fields := decode[map[string]json.RawMessage](t, device.Package)
+					wantJSON, _ := json.Marshal(wantUpdate)
+					if !bytes.Equal(fields["update_json"], wantJSON) {
+						t.Fatal("incorrect update_json in package offer", string(fields["update_json"]))
+					}
+					// A download uses the access settings captured at issuance.
 					a.app.cfg.Pin = ""
-					checkPackage(t, download(t, a.app, "GET", offer.URL, 200), data, id, "wss://"+tc.host+"/ws", device.Token, expectedPin)
+					checkPackage(t, download(t, a.app, "GET", offer.URL, 200), data, id, "wss://"+tc.host+"/ws", device.Token, expectedPin, updateURL)
 					a.app.cfg.Pin = pin
 				}
 			}

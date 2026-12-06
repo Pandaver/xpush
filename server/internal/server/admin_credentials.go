@@ -169,6 +169,10 @@ func (s *Server) adminDevices(w http.ResponseWriter, r *http.Request, rt adminRo
 	}
 	name := ""
 	creating := rt.key == ""
+	if (creating || rt.endpoint == "devices/reset") && !validModuleHost(r.Host) {
+		fail(w, 400, "invalid_host")
+		return
+	}
 	if rt.endpoint == "devices" {
 		var raw json.RawMessage
 		if creating {

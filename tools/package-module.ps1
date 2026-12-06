@@ -37,6 +37,14 @@ try {
     }
     $files.Add('notifier.dex', $dex.FullName)
     $files.Add('bin/service-wait', $waiter)
+    $notes = Join-Path $stage 'module-notes.txt'
+    $python = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'python' } else { 'python3' }
+    Push-Location -LiteralPath $root
+    try {
+        & $python (Join-Path $PSScriptRoot 'release-metadata.py') --module-notes $props.version $notes
+        if ($LASTEXITCODE) { throw "Extracting module changelog failed ($LASTEXITCODE)" }
+    } finally { Pop-Location }
+    $files.Add('changelog.md', $notes)
     $daemon = Join-Path $dist "xpushd$suffix"
     if (-not (Test-Path -LiteralPath $daemon -PathType Leaf)) {
         if ($Abi -eq 'x86_64') { throw "Missing emulator binary: $daemon" }
@@ -65,7 +73,7 @@ try {
     } finally { $archive.Dispose() }
     $archive = [IO.Compression.ZipFile]::OpenRead($pending)
     try {
-        foreach ($required in 'module.prop','bin/xpushd','bin/service-wait','notifier.dex','service.sh','service-lib.sh','customize.sh','uninstall.sh','action.sh','config.example.toml','webroot/index.html','META-INF/com/google/android/update-binary','META-INF/com/google/android/updater-script') {
+        foreach ($required in 'module.prop','changelog.md','bin/xpushd','bin/service-wait','notifier.dex','service.sh','service-lib.sh','customize.sh','uninstall.sh','action.sh','config.example.toml','webroot/index.html','META-INF/com/google/android/update-binary','META-INF/com/google/android/updater-script') {
             $entry = $archive.GetEntry($required)
             if (-not $entry -or -not $entry.Length) { throw "Missing or empty: $required" }
         }

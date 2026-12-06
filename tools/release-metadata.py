@@ -1,12 +1,13 @@
 """Validate a release tag and write its GitHub Release notes."""
 
+import argparse
 import re
-import sys
-import tomllib
 from pathlib import Path
 
 
 def check_versions(tag):
+    import tomllib
+
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise SystemExit(f"Expected vX.Y.Z, got {tag!r}")
 
@@ -27,9 +28,10 @@ def check_versions(tag):
                          f"daemon={daemon}, server.Version={server}")
 
 
-def release_notes(tag):
+def release_notes(tag, fallback=None):
     changelog = Path("CHANGELOG.md")
-    fallback = f"发布 XPush {tag}。"
+    if fallback is None:
+        fallback = f"发布 XPush {tag}。"
     if not changelog.is_file():
         return fallback
 
@@ -61,6 +63,15 @@ def release_notes(tag):
 
 
 if __name__ == "__main__":
-    release_tag, notes_path = sys.argv[1:]
-    check_versions(release_tag)
-    Path(notes_path).write_text(release_notes(release_tag) + "\n", encoding="utf-8")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--module-notes", action="store_true",
+                        help="Extract the module changelog without checking release versions")
+    parser.add_argument("tag")
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    if args.module_notes:
+        notes = release_notes(args.tag, fallback=f"XPush {args.tag}")
+        args.output.write_bytes((notes + "\n").encode("utf-8"))
+    else:
+        check_versions(args.tag)
+        args.output.write_text(release_notes(args.tag) + "\n", encoding="utf-8")

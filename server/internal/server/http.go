@@ -208,6 +208,10 @@ func fail(w http.ResponseWriter, status int, reason string) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	if path == moduleManifestPath || path == moduleZIPPath || path == moduleChangelogPath {
+		s.publicModule(w, r)
+		return
+	}
 	if path == "/pkg" || strings.HasPrefix(path, "/pkg/") {
 		s.downloadPackage(w, r)
 		return

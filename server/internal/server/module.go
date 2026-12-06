@@ -23,8 +23,13 @@ type moduleInfo struct {
 }
 
 type moduleTemplate struct {
-	info    moduleInfo
-	archive *zip.Reader
+	info       moduleInfo
+	archive    *zip.Reader
+	properties string
+	changelog  *zip.File
+
+	updatesMu sync.Mutex
+	updates   []cachedModuleZIP
 }
 
 type moduleCache struct {
@@ -93,6 +98,7 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 		return nil
 	}
 	var prop *zip.File
+	var changelog *zip.File
 	var rawBytes uint64
 	for _, entry := range archive.File {
 		// Copy uses raw streams. Reject truncated or overlapping payloads
@@ -108,6 +114,8 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 				return nil
 			}
 			prop = entry
+		} else if entry.Name == "changelog.md" {
+			changelog = entry
 		}
 	}
 	if prop == nil || prop.UncompressedSize64 > maxModuleBytes {
@@ -123,7 +131,12 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 		return nil
 	}
 	var id, version, code string
-	for line := range strings.SplitSeq(string(properties), "\n") {
+	var clean strings.Builder
+	for line := range strings.Lines(strings.ReplaceAll(string(properties), "\r\n", "\n")) {
+		if strings.HasPrefix(line, "updateJson=") {
+			continue
+		}
+		clean.WriteString(line)
 		key, value, _ := strings.Cut(line, "=")
 		switch strings.TrimSpace(key) {
 		case "id":
@@ -139,33 +152,33 @@ func readModule(f *os.File, file os.FileInfo) *moduleTemplate {
 		return nil
 	}
 	return &moduleTemplate{
-		info:    moduleInfo{Version: version, VersionCode: versionCode, Bytes: file.Size(), UpdatedAt: file.ModTime().UnixMilli()},
-		archive: archive,
+		info:       moduleInfo{Version: version, VersionCode: versionCode, Bytes: file.Size(), UpdatedAt: file.ModTime().UnixMilli()},
+		archive:    archive,
+		properties: clean.String(),
+		changelog:  changelog,
 	}
 }
 
-func (m *moduleTemplate) build(server, token string, pin *string, now time.Time) ([]byte, error) {
+func (m *moduleTemplate) build(updateJSON *string, link *packageLink) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.Grow(int(m.info.Bytes))
 	w := zip.NewWriter(&buf)
 	for _, entry := range m.archive.File {
-		if entry.Name != "preset.toml" {
+		switch entry.Name {
+		case "preset.toml":
+			continue
+		case "module.prop":
+			if err := m.writeProperties(w, entry.FileHeader, updateJSON); err != nil {
+				return nil, err
+			}
+		default:
 			if err := w.Copy(entry); err != nil {
 				return nil, err
 			}
 		}
 	}
-	header := &zip.FileHeader{Name: "preset.toml", Method: zip.Deflate, Modified: now}
-	header.SetMode(0600)
-	preset, err := w.CreateHeader(header)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := fmt.Fprintf(preset, "server = %q\ntoken = %q\n", server, token); err != nil {
-		return nil, err
-	}
-	if pin != nil {
-		if _, err := fmt.Fprintf(preset, "server_pin = %q\n", *pin); err != nil {
+	if link != nil {
+		if err := link.writePreset(w); err != nil {
 			return nil, err
 		}
 	}
@@ -173,4 +186,38 @@ func (m *moduleTemplate) build(server, token string, pin *string, now time.Time)
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func (m *moduleTemplate) writeProperties(w *zip.Writer, header zip.FileHeader, updateJSON *string) error {
+	// Keep the original DOS timestamp and extended fields as encoded.
+	header.Modified = time.Time{}
+	dst, err := w.CreateHeader(&header)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(dst, m.properties); err != nil || updateJSON == nil {
+		return err
+	}
+	line := "updateJson=" + *updateJSON + "\n"
+	if !strings.HasSuffix(m.properties, "\n") {
+		line = "\n" + line
+	}
+	_, err = io.WriteString(dst, line)
+	return err
+}
+
+func (link *packageLink) writePreset(w *zip.Writer) error {
+	header := &zip.FileHeader{Name: "preset.toml", Method: zip.Deflate, Modified: time.Now()}
+	header.SetMode(0600)
+	preset, err := w.CreateHeader(header)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(preset, "server = %q\ntoken = %q\n", link.server, link.token); err != nil {
+		return err
+	}
+	if link.pin != nil {
+		_, err = fmt.Fprintf(preset, "server_pin = %q\n", *link.pin)
+	}
+	return err
 }

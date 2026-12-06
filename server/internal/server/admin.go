@@ -251,7 +251,10 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		s.history(w, r)
 	case "module":
 		if module := s.moduleTemplate(); module != nil {
-			reply(w, 200, module.info)
+			reply(w, 200, struct {
+				moduleInfo
+				PublicUpdate bool `json:"public_update"`
+			}{module.info, s.cfg.ModuleUpdate})
 		} else {
 			fail(w, 404, "no_module")
 		}
