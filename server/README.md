@@ -37,6 +37,7 @@ Compose 读取同目录 `.env` 中的两个变量：
 | `rate_limit_per_min` | `120` | 每个 API token 在任意连续 60 秒内允许的请求数，超额返回 429 |
 | `queue_limit` | `1000` | 每台设备未确认队列的上限，超出时丢弃最旧的 seq |
 | `admin_password_hash` | 无 | 可选，由配置文件管理管理员密码，见下文 |
+| `update_check` | `true` | 打开后台时向 GitHub 查询新版本，见下文“检查更新” |
 | `[[api_tokens]]`、`[[devices]]` | 无 | 可选，启动时导入的凭据。推荐直接在后台创建 |
 
 **`mode`** 只决定客户端地址怎么取（用于登录限速和日志）。`direct` 下服务直接暴露在公网，任何人都能伪造 `X-Real-IP`，所以只看 TCP 连接的对端地址；放在 nginx 后面时设为 `proxy`，信任 nginx 用 `$remote_addr` 覆盖后的 `X-Real-IP`。反代配置见 [nginx 反代](../docs/nginx.md)。
@@ -92,6 +93,16 @@ IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose 
 容器未运行时，将管道中的 `docker compose exec -T xpush xpush-server hash-password` 换成 `docker compose run --rm -T xpush hash-password`。把输出放进 `data/config.toml` 顶部的 `admin_password_hash = '…'`，放在任何 `[[...]]` 段之前，然后运行 `docker compose restart xpush`。更换密码哈希并重启后，旧会话失效。
 
 升级时停服备份整个数据目录，再用新版镜像启动。服务会自动把 SQLite 库迁移到当前版本，并在每次启动时导入配置中尚未入库的凭据。数据库只保存 token 的 SHA-256 和供辨认的前六位。已有记录保留后台设置和作废状态。设备重置后，旧配置不会覆盖新凭据。在后台确认导入后，建议从配置中删除 `[[api_tokens]]` 和 `[[devices]]` 明文段。此后在后台创建、修改和作废凭据均即时生效。回退旧服务须恢复升级前的数据库备份。从 0.3.x 升级的注意事项见 [CHANGELOG](../CHANGELOG.md)。
+
+### 检查更新
+
+打开后台时，服务端向 GitHub 查询 `Pandaver/xpush` 的发布记录。有新版本时，概览顶部出现提示，可以查看从当前版本到最新版之间每个版本的更新说明和升级命令；服务器卡片的“检查”按钮可以立即重查。服务端只在打开后台时查询，不定时访问外网。成功的结果缓存 6 小时，失败的缓存 10 分钟。
+
+- 服务器要经代理访问外网时，在 Compose 文件的 `environment` 里设置 `HTTPS_PROXY`。
+- GitHub 对不登录的查询按 IP 限制每小时 60 次。和别人共用出口 IP 时，可能提示查询次数受限，过一阵会自动恢复。
+- 不需要这个功能，或不想让 GitHub 看到服务器 IP 时，在 `data/config.toml` 写 `update_check = false` 后重启服务。服务端从此不再访问 GitHub，后台也不显示检查结果。
+
+后台只提示，不会自己升级。升级按上文停服备份数据目录，再拉取新镜像启动。
 
 ### 两步验证和通行密钥
 

@@ -64,6 +64,7 @@
 - SQLite 版本 2 新增 `api_tokens`、`device_credentials`、`admin_sessions`。凭据和会话只存哈希，凭据另存六位前缀。启动时仅导入未见过的 API token，以及 ID 和哈希均未见过的设备。已作废记录保留。配置凭据可为空，后台修改立即更新鉴权缓存。
 - `history` 保存目标包名与发送 token ID，`queue` 也记录 token ID 以便补回历史；后台发送记 0。设备作废会清空其队列，重置和作废都会断开其连接。
 - 模板包位于配置文件同目录的 `module.zip`（≤ 32 MiB），按文件修改时间重新读取；该文件不存在时使用镜像内置的 `/usr/local/share/xpush/module.zip`。`GET /admin/api/module` 需管理会话，返回模板版本、版本号、字节数及更新时间，无可用模板时返回 404 `no_module`。
+- `GET /admin/api/update` 需管理会话，返回 `enabled`、`current`、`latest`、`newer`、`checked_at`、`error` 和 `releases`（比当前版本新的正式版，从新到旧最多 10 个，含版本号、发布页地址、发布时间和不超过 16 KiB 的说明）。服务端只在收到这个请求时查询 `api.github.com/repos/Pandaver/xpush/releases`，不定时查询；跳过草稿、预发布和非 `vX.Y.Z` 标签。成功缓存 6 小时，失败缓存 10 分钟，`refresh=1` 距上次查询满 60 秒才重查，并发请求共用一次查询。失败时 `error` 为 `network`、`rate_limited` 或 `bad_response`，并保留上次成功的结果。`update_check = false` 时只返回 `enabled` 和 `current`，不访问外网。
 - 新增或重置设备时，响应同时给出令牌和 `package`。有模板时包含相对下载地址、截止时间（Unix 毫秒）和模板版本，无模板时为 `null`。服务以链接的 SHA-256 为键，在内存中暂存该设备的令牌与地址，最多保留 1000 条。链接有效期 30 分钟，设备重置、作废或服务重启时失效。
 - 手机直接 GET `/pkg/<link>` 即可下载。服务原样复制当前模板的条目，并用权限 0600 的根目录 `preset.toml` 写入设备令牌与 WebSocket 地址（`wss://<签发请求的 Host>/ws`），按上面的访问地址判断决定是否再写入 `server_pin`。首次成功 GET 后，在原有效期内最多保留 2 分钟、允许再下载两次。HEAD 或模板不可用时的 503 均不消耗次数。
 
