@@ -1570,6 +1570,7 @@ function deviceCard(d) {
       h('dt', {}, '令牌'), h('dd', { class: 'mono' }, `${d.prefix}…`),
       h('dt', {}, '添加于'), h('dd', {}, fmtDate(d.created_at))),
     h('div', { class: 'dev-actions' },
+      h('a', { class: 'btn sm', href: '#/history?' + new URLSearchParams({ device: d.id }), title: '查看这台设备的推送记录' }, icon('history', 16), '记录'),
       btn('改名', { kind: 'sm', icon: 'edit', onClick: () => renameDevice(d) }),
       d.revoked_at ? btn('重新启用', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) })
         : [S.module ? btn('生成安装包', { kind: 'sm', icon: 'download', onClick: () => resetDevice(d) }) : btn('重置令牌', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) }),
