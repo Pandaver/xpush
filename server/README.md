@@ -119,7 +119,7 @@ docker compose exec xpush xpush-server reset-admin-2fa
 
 ## 设备安装包
 
-镜像内置与自身版本配套的模块包（`/usr/local/share/xpush/module.zip`），开箱即可生成安装包。要换成别的版本，把模块包放到数据目录的 `module.zip`（宿主机 `data/module.zip`，容器用户 65532 需要读取权限），它存在时优先使用，且无效时不会回退到内置包。模板最大 32 MiB，根目录的 `module.prop` 须包含 `id=xpush`、`version` 和整数 `versionCode`。替换文件后服务自动读取，无需重启。
+镜像内置与自身版本配套的模块包（`/usr/local/share/xpush/module.zip`），开箱即可生成安装包。要换成别的版本，把模块包放到数据目录的 `module.zip`（宿主机 `data/module.zip`，容器用户 65532 需要读取权限），它存在时优先使用，且无效时不会回退到内置包。模板最大 32 MiB，根目录的 `module.prop` 须包含 `id=xpush`、`version` 和 1 到 2147483647 之间的整数 `versionCode`，条目名须是规范的相对路径，不能有 `./`、`..` 或重名。替换文件后服务自动读取，无需重启。
 
 后台添加设备或重置令牌时，会同时返回设备令牌和一个 30 分钟有效的一次性下载链接。下载的 ZIP 已写入该设备的令牌和 WebSocket 地址，直连时还有服务器公钥指纹，规则见上文“安装包与访问地址”。首次下载成功后，浏览器可在 2 分钟内再下载两次，且仍受原截止时间限制。设备重置、作废或服务重启都会使原链接失效。链接和下载的 ZIP 都应只交给对应设备的持有人。没有可用模板时，仍可复制令牌手动配置。
 
@@ -131,7 +131,8 @@ docker compose exec xpush xpush-server reset-admin-2fa
 
 从域名和正式证书的入口打开后台时，生成的安装包和下载的升级包会在 `module.prop` 里写入 `updateJson`。此后手机打开 KernelSU、Magisk 或 APatch 管理器的模块列表，管理器就向服务器检查 XPush 的更新；服务器换了新版本的模块包，比如升级了镜像或替换了 `data/module.zip`，模块卡片上就会出现“更新”，点一下即可下载安装，重启手机生效。检查由管理器在打开时进行，手机上的 XPush 不做定时检查，不增加耗电。
 
-- IP 直连的入口用自签证书，root 管理器不认，所以直连生成的包不写 `updateJson`。这些手机继续用升级包手动升级。
+- 用自签证书的入口，比如 IP 直连，root 管理器不认，所以从这类入口生成的包不写 `updateJson`。这些手机继续用升级包手动升级。
+- 经 nginx 反代时，要把 `/module/` 转发到服务端，见 [nginx 反代](../docs/nginx.md)。
 - 已经装着旧版本的手机，`module.prop` 里没有这一行，要先手动装一次升级包或新的安装包，之后才会自动检查。
 
 下面几个地址不需要登录：
@@ -142,7 +143,7 @@ docker compose exec xpush xpush-server reset-admin-2fa
 | `/module/update.zip` | 升级包。带 `?update_json=1` 时写入指向本服务器的 `updateJson` |
 | `/module/changelog.md` | 模块包附带的本版本更新说明 |
 
-它们只提供开源的模块包，不含令牌和密钥，但别人能由此看出这台服务器运行 XPush 及模块版本。不需要时在 `data/config.toml` 写 `module_update = false` 后重启服务：这几个地址返回 404，新生成的安装包不再写 `updateJson`，后台也不显示“下载升级包”。
+它们只提供开源的模块包，不含令牌和密钥，但别人能由此看出这台服务器运行 XPush 及模块版本。不需要时在 `data/config.toml` 写 `module_update = false` 后重启服务：这几个地址返回 404，新生成的安装包不再写 `updateJson`，后台也不显示“下载升级包”。这时升级已在用的手机，可以从 GitHub Releases 下载对应版本的模块包手动安装，它同样不含令牌、保留手机上的配置；点“生成安装包”则会更换令牌。
 
 ## HTTP 调用
 

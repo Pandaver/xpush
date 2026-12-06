@@ -1831,7 +1831,7 @@ function packagePanel(pkg, access) {
         h('li', {}, '打开 KernelSU 管理器 → 模块 → 从本地安装，选中刚下载的 zip。'),
         h('li', {}, '首次安装的手机重启后开始推送；已经装过 XPush 的手机装完立即改用新令牌。')),
       pkg.update_json ? h('p', { class: 'field-hint' }, AUTO_UPDATE_NOTE)
-        : access.tls === 'pinned' && S.module?.public_update ? h('p', { class: 'field-hint' }, 'IP 直连的手机不能在 root 管理器里自动检查更新，以后升级时在设备页下载升级包。') : null,
+        : access.tls === 'pinned' && S.module?.public_update ? h('p', { class: 'field-hint' }, '使用自签证书的手机不能在 root 管理器里自动检查更新，以后升级时在设备页下载升级包。') : null,
       access.tls === 'pinned' && h('p', { class: 'field-hint' }, '请用 Chrome、Firefox 等浏览器打开下载链接。微信等应用内置浏览器可能无法从自签证书的网站下载。'),
       h('div', { class: 'form-actions' },
         h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
@@ -1840,29 +1840,34 @@ function packagePanel(pkg, access) {
 }
 const AUTO_UPDATE_NOTE = '装好后，手机打开 root 管理器的模块列表就会检查 XPush 的更新，有新版本时点“更新”即可。';
 // The upgrade package holds no token, so one public link serves every phone. Only entries with a
-// certificate the phone trusts get updateJson: root managers reject the self-signed one.
+// certificate the phone trusts get updateJson: root managers reject a self-signed one.
 function showUpgradePackage() {
   const access = S.server.access, mod = S.module;
   if (!mod?.public_update) return;
-  let body;
-  if (access.error) body = banner('warn', accessErrors[access.error]);
-  else {
-    const auto = access.tls !== 'pinned';
-    const url = new URL('/module/update.zip' + (auto ? '?update_json=1' : ''), location.origin).href;
-    body = h('div', { class: 'pkg' },
-      h('div', { class: 'pkg-qr' }, qrSVG(url, 176, '升级包下载链接二维码')),
-      h('div', { class: 'stack pkg-main' },
-        h('ol', { class: 'steps' },
-          h('li', {}, '用手机扫二维码下载升级包；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
-          h('li', {}, '打开 root 管理器 → 模块 → 从本地安装，选中刚下载的 zip，装完重启手机。'),
-          h('li', {}, '升级包不含令牌，所有手机共用。手机上的服务器地址和令牌保持不变。')),
-        h('p', { class: 'field-hint' }, auto ? AUTO_UPDATE_NOTE
-          : '当前是 IP 直连入口，root 管理器不认自签证书，从这里装的手机不能在管理器里自动检查更新。有域名入口时，从那里打开后台下载的升级包可以。请用 Chrome、Firefox 等浏览器打开下载链接。'),
-        h('div', { class: 'form-actions' },
-          h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
-          btn('复制链接', { icon: 'copy', onClick: () => copy(url, '已复制下载链接') }))));
-  }
-  openDialog({ title: `模块升级包 ${versionLabel(mod.version)}`, wide: true, body, actions: [{ label: '完成', primary: true }] });
+  const auto = !access.error && access.tls !== 'pinned';
+  const url = new URL('/module/update.zip' + (auto ? '?update_json=1' : ''), location.origin).href;
+  let qr = null;
+  try { qr = qrSVG(url, 176, '升级包下载链接二维码'); } catch { /* very long host names do not fit; the link below still works */ }
+  const note = access.error ? '升级包仍可以从这个地址手动下载，但手机不能从这里自动检查更新。'
+    : access.tls === 'pinned' ? '当前入口用的是服务器的自签证书，root 管理器不认，从这里装的手机不能在管理器里自动检查更新。有正式证书的域名入口时，从那里打开后台下载的升级包可以。请用 Chrome、Firefox 等浏览器打开下载链接。'
+    : access.checked ? AUTO_UPDATE_NOTE
+    : '未能连回这个地址确认证书。如果它是公共 CA 签发的正式证书，装好后手机打开 root 管理器的模块列表就会检查 XPush 的更新。';
+  openDialog({
+    title: `模块升级包 ${versionLabel(mod.version)}`, wide: true,
+    body: [access.error && banner('warn', accessErrors[access.error]),
+      h('div', { class: 'pkg' + (qr ? '' : ' no-qr') },
+        qr && h('div', { class: 'pkg-qr' }, qr),
+        h('div', { class: 'stack pkg-main' },
+          h('ol', { class: 'steps' },
+            h('li', {}, qr ? '用手机扫二维码下载升级包；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。' : '在手机上打开下面的链接下载升级包；如果正在用手机看这个页面，直接点“在这台设备上下载”。'),
+            h('li', {}, '打开 root 管理器 → 模块 → 从本地安装，选中刚下载的 zip，装完重启手机。'),
+            h('li', {}, '升级包不含令牌，所有手机共用。手机上的服务器地址和令牌保持不变。')),
+          h('p', { class: 'field-hint' }, note),
+          h('div', { class: 'form-actions' },
+            h('a', { class: 'btn', href: url, download: '' }, icon('download', 16), '在这台设备上下载'),
+            btn('复制链接', { icon: 'copy', onClick: () => copy(url, '已复制下载链接') }))))],
+    actions: [{ label: '完成', primary: true }],
+  });
 }
 function showDeviceSecret(title, res) {
   const { access } = res;

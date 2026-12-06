@@ -59,6 +59,13 @@ XPUSH_MODE=proxy
         proxy_buffering off;
     }
 
+    location ^~ /module/ {
+        proxy_pass https://127.0.0.1:18900;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_buffering off;
+    }
+
     location = /admin {
         proxy_pass https://127.0.0.1:18900;
         proxy_set_header Host $http_host;
@@ -81,6 +88,7 @@ XPUSH_MODE=proxy
 
 - `Host` 必须原样保留浏览器访问时的主机名和端口，所以用 `$http_host`；`$host` 会丢掉非 443 的端口号。后台按它校验 `Origin`，安装包里的服务器地址也取自它；不对时浏览器登录会返回 403。
 - `X-Real-IP` 必须由 nginx 用 `$remote_addr` 覆盖，不能透传客户端发来的值。
+- `/module/` 是 root 管理器检查和下载模块更新的地址，不转发的话手机不能在管理器里自动检查更新，后台的升级包也下载不了。
 - 如果 `ssl_session_cache` 在 http 块里已有同名配置会冲突，删掉这里那一行。
 - 用 Caddy、Traefik 等其他反代时，要关闭对上游证书的校验，它们默认会校验，而服务端是自签证书，并让 `/ws` 走 HTTP/1.1。
 - 不要给这个站点套 CDN：多数 CDN 的 WebSocket 空闲超时远小于 60 分钟。站点的 WAF / 防 CC 规则可能误拦长连接，出问题先对该站点关闭。
