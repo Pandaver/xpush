@@ -1599,7 +1599,22 @@ function renderTokens() {
     out.push(h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), `已作废的令牌（${revoked.length}）`),
       h('section', { class: 'card' }, h('div', { class: 'rows' }, revoked.map(tokenRow)))));
   }
+  out.push(usageCard());
   return out;
+}
+// Docs link pinned to the running release so field names match this server; dev builds use main.
+function usageDocsUrl() {
+  const v = S.server.version;
+  return `https://github.com/Pandaver/xpush/blob/${/^\d+\.\d+\.\d+$/.test(v || '') ? 'v' + v : 'main'}/docs/usage.md#发消息`;
+}
+function usageCard() {
+  const hint = curlHint();
+  return h('section', { class: 'card' }, cardHead('调用示例'),
+    h('div', { class: 'card-body stack' },
+      codeBox(curlExample('<令牌>')),
+      h('p', { class: 'field-hint' }, '把 <令牌> 换成你的令牌。', hint,
+        '表单格式、图标、通知类别、撤回、状态查询等完整用法见',
+        h('a', { href: usageDocsUrl(), target: '_blank', rel: 'noopener noreferrer' }, '使用说明'), '。')));
 }
 function tokenRow(t) {
   const now = Date.now();
