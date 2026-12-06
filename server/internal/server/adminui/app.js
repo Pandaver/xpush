@@ -178,6 +178,7 @@ const ERR = {
   totp_enabled: '两步验证已经开启了', totp_disabled: '两步验证没有开启', passkey_needs_domain: '用 IP 地址打开后台时不能使用通行密钥',
   bad_challenge: '操作超时，请重试', bad_passkey: '通行密钥验证没有通过', passkey_exists: '这个通行密钥已经添加过了',
   too_many_passkeys: '最多添加 20 个通行密钥',
+  invalid_host: '打开后台用的地址格式不正确，请改用服务器的域名或 IP 地址打开',
 };
 class ApiError extends Error {
   constructor(code, status, data) { super(code); this.code = code; this.status = status; this.data = data || {}; }
