@@ -8,7 +8,7 @@ const S = {
   server: null, pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, history: null, tokens: null, devices: null, icons: null,
   security: null, loginOpts: null, pendingPw: '', codeMode: 'totp',
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
-  update: undefined, updateBusy: false, updateErr: '', updateAt: 0, updateHidden: '',
+  update: undefined, updateBusy: false, updateManual: false, updateErr: '', updateAt: 0, updateHidden: '', updateGen: 0,
 };
 
 /* ---------------- DOM helpers ---------------- */
@@ -394,6 +394,7 @@ function authScreen(mode, message = '', info = false) {
   S.page = '';
   S.history = null;
   S.security = null;
+  resetUpdate();
   if (mode !== 'code') S.pendingPw = '';
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   $('app').hidden = true;
@@ -1141,19 +1142,36 @@ const UPDATE_DISMISSED_KEY = 'xpush.updateDismissed';
 const updateErrors = { network: '连不上 GitHub', rate_limited: 'GitHub 限制了这台服务器的查询次数，稍后再试', bad_response: 'GitHub 返回的内容无法识别' };
 async function checkUpdate(refresh = false) {
   if (S.updateBusy) return;
+  const gen = S.updateGen;
   S.updateBusy = true;
-  S.updateErr = '';
+  S.updateManual = refresh;
   syncUpdate();
   try {
-    S.update = await api('GET', refresh ? 'update?refresh=1' : 'update');
+    const r = await api('GET', refresh ? 'update?refresh=1' : 'update');
+    if (gen !== S.updateGen) return;
+    // A proxy error page can arrive as 200 without JSON; keep the previous answer then.
+    if (!r || typeof r.enabled !== 'boolean') throw new Error('服务器返回的内容无法识别');
+    S.update = r;
+    S.updateErr = '';
   } catch (e) {
+    if (gen !== S.updateGen) return;
     S.updateErr = errText(e);
     if (S.update === undefined) S.update = null;
   } finally {
-    S.updateBusy = false;
-    S.updateAt = Date.now();
-    syncUpdate();
+    if (gen === S.updateGen) {
+      S.updateBusy = S.updateManual = false;
+      S.updateAt = Date.now();
+      syncUpdate();
+    }
   }
+}
+// A new session asks again; answers still in flight from the old one are dropped.
+function resetUpdate() {
+  S.updateGen++;
+  S.update = undefined;
+  S.updateBusy = S.updateManual = false;
+  S.updateErr = '';
+  S.updateAt = 0;
 }
 // Status after the version number. Nothing is shown until the first answer arrives, so a
 // server with the check turned off never flashes a "checking" note.
@@ -1168,11 +1186,14 @@ function fillUpdateStatus(el) {
   const u = S.update, [note, check] = el.children;
   el.hidden = u === undefined || u?.enabled === false;
   // Stay enabled while busy so keyboard focus is kept; checkUpdate ignores repeated clicks.
-  check.classList.toggle('busy', S.updateBusy);
+  // The hourly recheck runs quietly and keeps showing the previous answer.
+  const checking = S.updateBusy && S.updateManual;
+  check.classList.toggle('busy', checking);
   check.setAttribute('aria-disabled', String(S.updateBusy));
-  if (S.updateBusy) note.replaceChildren(h('small', { class: 'muted' }, '正在检查更新…'));
+  if (checking) note.replaceChildren(h('small', { class: 'muted' }, '正在检查更新…'));
   else if (u?.newer && u.latest) note.replaceChildren(h('button', { type: 'button', class: 'link-btn update-link', onclick: showUpdate }, '有新版本 ' + versionLabel(u.latest)));
   else if (S.updateErr || u?.error) note.replaceChildren(h('small', { class: 'muted', title: S.updateErr || updateErrors[u.error] || u.error }, '检查更新失败'));
+  else if (!u?.latest) note.replaceChildren(h('small', { class: 'muted' }, '没有查到正式版'));
   else note.replaceChildren(h('small', { class: 'muted' }, '已是最新'));
 }
 function updateDismissed(version) {
@@ -1208,7 +1229,11 @@ function showUpdate() {
   if (!u?.newer || !u.latest) return;
   const releases = (u.releases || []).filter(r => r && r.version);
   const body = [];
-  if (releases.length > 1) {
+  // The server lists at most 10 newer releases.
+  if (releases.length >= 10) {
+    body.push(h('p', { class: 'confirm-text' }, `当前是 ${versionLabel(u.current)}，之后发布的版本较多，这里只列出最近 10 个，更早版本的说明请到 `,
+      h('a', { href: 'https://github.com/Pandaver/xpush/releases', target: '_blank', rel: 'noopener noreferrer' }, 'GitHub 发布页'), '查看。升级前请逐个看各版本的说明。'));
+  } else if (releases.length > 1) {
     body.push(h('p', { class: 'confirm-text' }, `当前是 ${versionLabel(u.current)}，之后发布了 ${releases.length} 个版本，升级前请逐个看各版本的说明。`));
   }
   for (const r of releases) {
@@ -1234,8 +1259,10 @@ function mdNodes(src, version) {
   for (const line of String(src ?? '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n')) {
     if (fence) {
       const end = /^ {0,3}(`{3,}|~{3,}) *$/.exec(line);
-      if (end && end[1][0] === fence.mark[0] && end[1].length >= fence.mark.length) fence = null;
-      else { fence.lines.push(line); fence.pre.textContent = fence.lines.join('\n'); }
+      if (end && end[1][0] === fence.mark[0] && end[1].length >= fence.mark.length) {
+        fence.pre.textContent = fence.lines.join('\n');
+        fence = null;
+      } else fence.lines.push(line);
       continue;
     }
     const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
@@ -1285,6 +1312,7 @@ function mdNodes(src, version) {
     }
     blank = false;
   }
+  if (fence) fence.pre.textContent = fence.lines.join('\n');
   return out;
 }
 function mdInline(text, base) {
