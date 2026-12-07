@@ -153,7 +153,7 @@ func matchAdmin(path string) adminRoute {
 		switch {
 		case len(parts) == 2:
 			route.methods = "PATCH"
-		case len(parts) == 3 && (parts[2] == "revoke" || (parts[0] == "devices" && parts[2] == "reset")):
+		case len(parts) == 3 && (parts[2] == "revoke" || (parts[0] == "devices" && parts[2] == "reset") || (parts[0] == "tokens" && parts[2] == "reveal")):
 			route.methods = "POST"
 			route.endpoint += "/" + parts[2]
 		}
@@ -226,7 +226,7 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	switch rt.endpoint {
 	case "setup":
 		s.setupAdmin(w, r, password)
-	case "login", "password", "security", "totp", "totp/secret", "totp/disable", "totp/recovery-codes", "passkeys/options", "passkeys", "passkey":
+	case "login", "password", "security", "totp", "totp/secret", "totp/disable", "totp/recovery-codes", "passkeys/options", "passkeys", "passkey", "tokens/reveal":
 		s.securityAPI(w, r, rt, password)
 	case "login-options":
 		s.loginOptions(w, r)

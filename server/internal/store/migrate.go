@@ -23,10 +23,10 @@ func (s *Store) migrate() error {
 		if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version > 5 {
+		if version > 6 {
 			return fmt.Errorf("unsupported database version %d", version)
 		}
-		if version == 5 {
+		if version == 6 {
 			return nil
 		}
 		if _, err := tx.Exec(schema); err != nil {
@@ -36,14 +36,14 @@ func (s *Store) migrate() error {
 		for _, step := range []struct {
 			version int
 			apply   func(*sql.Tx) error
-		}{{2, migrateCredentials}, {3, migrateAdminSecurity}, {4, migrateRecall}, {5, migrateClientInfo}} {
+		}{{2, migrateCredentials}, {3, migrateAdminSecurity}, {4, migrateRecall}, {5, migrateClientInfo}, {6, migrateTokenSecrets}} {
 			if version < step.version {
 				if err := step.apply(tx); err != nil {
 					return err
 				}
 			}
 		}
-		_, err := tx.Exec("PRAGMA user_version=5")
+		_, err := tx.Exec("PRAGMA user_version=6")
 		return err
 	})
 }
@@ -120,4 +120,10 @@ func migrateClientInfo(tx *sql.Tx) error {
 	}
 	_, err := tx.Exec("CREATE INDEX history_package_time ON history(pkg,ts DESC,seq DESC)")
 	return err
+}
+
+// Version 6: API tokens keep their full value so the admin can view them again.
+// Older rows stay hash-only until the config that created them is imported again.
+func migrateTokenSecrets(tx *sql.Tx) error {
+	return addColumns(tx, []struct{ table, name, kind string }{{"api_tokens", "secret", "TEXT"}})
 }

@@ -19,6 +19,8 @@ var (
 	ErrNameTaken = errors.New("name taken")
 	ErrIDTaken   = errors.New("id taken")
 	ErrRevoked   = errors.New("token revoked")
+	// ErrNoSecret marks a token stored only as a hash, from before version 6.
+	ErrNoSecret = errors.New("token secret not stored")
 )
 
 func NewSecret() string {
@@ -37,14 +39,18 @@ func (s *Store) Import(ctx context.Context, c config.Config, log *slog.Logger) e
 				return err
 			}
 			if exists {
+				// Rows imported before version 6 learn their secret from a config that still has it.
+				if _, err := tx.ExecContext(ctx, "UPDATE api_tokens SET secret=? WHERE hash=? AND secret IS NULL AND revoked_at IS NULL", a.Token, hash); err != nil {
+					return err
+				}
 				continue
 			}
 			base := []rune(strings.TrimSpace(a.Name))
 			base = base[:min(len(base), 40)]
 			name := string(base)
 			for n := 2; ; n++ {
-				res, err := tx.ExecContext(ctx, `INSERT INTO api_tokens(name,hash,prefix,source,created_at) VALUES(?,?,?,'config',?)
- ON CONFLICT(name) WHERE revoked_at IS NULL DO NOTHING`, name, hash, a.Token[:6], now)
+				res, err := tx.ExecContext(ctx, `INSERT INTO api_tokens(name,hash,prefix,secret,source,created_at) VALUES(?,?,?,?,'config',?)
+ ON CONFLICT(name) WHERE revoked_at IS NULL DO NOTHING`, name, hash, a.Token[:6], a.Token, now)
 				if err != nil {
 					return err
 				}
@@ -102,6 +108,7 @@ type Token struct {
 	RevokedAt  *int64   `json:"revoked_at"`
 	Sent       int64    `json:"sent_24h"`
 	Failed     int64    `json:"failed_24h"`
+	Viewable   bool     `json:"viewable"`
 }
 
 type TokenAuth struct {
@@ -161,7 +168,8 @@ func (s *Store) UseToken(ctx context.Context, id, now int64) error {
 
 func (s *Store) Tokens(ctx context.Context, id int64, now time.Time) ([]Token, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.name,t.prefix,t.source,t.packages,t.expires_at,t.created_at,t.last_used_at,t.uses,t.revoked_at,
- count(h.seq) FILTER (WHERE h.recall_result<>'removed'),count(CASE WHEN h.acked IS NOT NULL AND h.result<>'' THEN 1 END)
+ count(h.seq) FILTER (WHERE h.recall_result<>'removed'),count(CASE WHEN h.acked IS NOT NULL AND h.result<>'' THEN 1 END),
+ t.secret IS NOT NULL AND t.revoked_at IS NULL
  FROM api_tokens t LEFT JOIN history h ON h.token_id=t.id AND h.ts>=?
  WHERE (?=0 OR t.id=?) GROUP BY t.id ORDER BY t.revoked_at IS NOT NULL,t.created_at DESC,t.id DESC`, now.Add(-24*time.Hour).UnixMilli(), id, id)
 	if err != nil {
@@ -172,7 +180,7 @@ func (s *Store) Tokens(ctx context.Context, id int64, now time.Time) ([]Token, e
 	for rows.Next() {
 		var t Token
 		var packages string
-		if err := rows.Scan(&t.ID, &t.Name, &t.Prefix, &t.Source, &packages, &t.ExpiresAt, &t.CreatedAt, &t.LastUsedAt, &t.Uses, &t.RevokedAt, &t.Sent, &t.Failed); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Prefix, &t.Source, &packages, &t.ExpiresAt, &t.CreatedAt, &t.LastUsedAt, &t.Uses, &t.RevokedAt, &t.Sent, &t.Failed, &t.Viewable); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(packages), &t.Packages); err != nil {
@@ -197,8 +205,8 @@ func (s *Store) CreateToken(ctx context.Context, p TokenPatch, secret string, no
 	}
 	packages, _ := json.Marshal(p.Packages)
 	var id int64
-	err := s.db.QueryRowContext(ctx, `INSERT INTO api_tokens(name,hash,prefix,source,packages,expires_at,created_at)
- VALUES(?,?,?,'admin',?,?,?) ON CONFLICT(name) WHERE revoked_at IS NULL DO NOTHING RETURNING id`, *p.Name, config.Digest(secret), secret[:6], string(packages), p.ExpiresAt, now).Scan(&id)
+	err := s.db.QueryRowContext(ctx, `INSERT INTO api_tokens(name,hash,prefix,secret,source,packages,expires_at,created_at)
+ VALUES(?,?,?,?,'admin',?,?,?) ON CONFLICT(name) WHERE revoked_at IS NULL DO NOTHING RETURNING id`, *p.Name, config.Digest(secret), secret[:6], secret, string(packages), p.ExpiresAt, now).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNameTaken
 	}
@@ -247,7 +255,24 @@ func requireRow(res sql.Result, err error) error {
 }
 
 func (s *Store) RevokeToken(ctx context.Context, id, now int64) error {
-	return requireRow(s.db.ExecContext(ctx, "UPDATE api_tokens SET revoked_at=coalesce(revoked_at,?) WHERE id=?", now, id))
+	return requireRow(s.db.ExecContext(ctx, "UPDATE api_tokens SET revoked_at=coalesce(revoked_at,?),secret=NULL WHERE id=?", now, id))
+}
+
+// TokenSecret returns an active token's full value. It runs inside the admin
+// transaction so the caller's identity check and the read commit together.
+func (a *AdminTx) TokenSecret(id int64) (string, error) {
+	var secret *string
+	var revoked bool
+	if err := a.tx.QueryRowContext(a.ctx, "SELECT secret,revoked_at IS NOT NULL FROM api_tokens WHERE id=?", id).Scan(&secret, &revoked); err != nil {
+		return "", err
+	}
+	if revoked {
+		return "", ErrRevoked
+	}
+	if secret == nil {
+		return "", ErrNoSecret
+	}
+	return *secret, nil
 }
 
 type Device struct {

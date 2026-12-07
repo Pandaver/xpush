@@ -259,12 +259,28 @@ func TestAdminTokenLifecycle(t *testing.T) {
 	a.request(t, "GET", "/api/stats", b.Token, "", nil, 401)
 	a.call(t, "PATCH", path, `{"packages":[],"expires_at":null}`, 200)
 	a.request(t, "GET", "/api/stats", b.Token, "", nil, 200)
+	if !b.Item.Viewable {
+		t.Fatal("new token not viewable")
+	}
+	errorCode(t, a.call(t, "POST", path+"/reveal", "{}", 400).Body.Bytes(), "invalid_input")
+	errorCode(t, a.call(t, "POST", path+"/reveal", identityBody("wrong-password", ""), 401).Body.Bytes(), "bad_password")
+	errorCode(t, a.call(t, "POST", tokens+"/999/reveal", identityBody(a.password, ""), 404).Body.Bytes(), "not_found")
+	if got := decode[struct{ Token string }](t, a.call(t, "POST", path+"/reveal", identityBody(a.password, ""), 200).Body.Bytes()).Token; got != b.Token {
+		t.Fatal("revealed a different token")
+	}
+	if !strings.Contains(a.logs.String(), "admin_token_revealed") {
+		t.Fatal("reveal not logged")
+	}
 	revoked := decode[tokenResult](t, a.call(t, "POST", path+"/revoke", "", 200).Body.Bytes()).Item
 	again := decode[tokenResult](t, a.call(t, "POST", path+"/revoke", "", 200).Body.Bytes()).Item
 	if revoked.RevokedAt == nil || again.RevokedAt == nil || *revoked.RevokedAt != *again.RevokedAt {
 		t.Fatal("revocation timestamp changed")
 	}
 	a.call(t, "PATCH", path, `{"name":"new"}`, 409)
+	errorCode(t, a.call(t, "POST", path+"/reveal", identityBody(a.password, ""), 409).Body.Bytes(), "revoked")
+	if revoked.Viewable {
+		t.Fatal("revoked token viewable")
+	}
 	a.request(t, "GET", "/api/stats", b.Token, "", nil, 401)
 	list := a.call(t, "GET", tokens, "", 200).Body.Bytes()
 	if bytes.Contains(list, []byte(b.Token)) || bytes.Contains(list, []byte(config.Digest(b.Token))) || strings.Contains(a.logs.String(), b.Token) {

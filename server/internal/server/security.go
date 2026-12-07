@@ -178,7 +178,7 @@ func readSecurityRequest(w http.ResponseWriter, r *http.Request, rt adminRoute) 
 		}
 		req.identityInput = identityInput{b.Password, b.Code}
 		req.secret = b.Secret.value
-	case "totp/disable", "totp/recovery-codes", "passkeys/options":
+	case "totp/disable", "totp/recovery-codes", "passkeys/options", "tokens/reveal":
 		if !adminJSON(w, r, &req.identityInput) {
 			return req, false
 		}
@@ -346,6 +346,8 @@ func (c *securityCall) run(rt adminRoute) error {
 			return c.changePassword()
 		case "passkeys/options", "passkeys", "passkey":
 			return c.passkeyOperation(rt)
+		case "tokens/reveal":
+			return c.revealToken(rt.tokenID)
 		default:
 			return c.totpOperation(rt.endpoint)
 		}
@@ -551,6 +553,30 @@ func (c *securityCall) totpOperation(endpoint string) error {
 	c.status = 200
 	c.body = map[string]any{"recovery_codes": codes}
 	return c.ReplaceCodes(hashes, time.Now().UnixMilli())
+}
+
+// revealToken returns a stored API token after the caller proves again who they
+// are, so a session left open in a browser is not enough to read every token.
+func (c *securityCall) revealToken(id int64) error {
+	if err := c.verifySecondFactor(); err != nil {
+		return err
+	}
+	secret, err := c.TokenSecret(id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return denied(404, "not_found")
+	case errors.Is(err, store.ErrRevoked):
+		return denied(409, "revoked")
+	case errors.Is(err, store.ErrNoSecret):
+		return denied(409, "token_not_viewable")
+	case err != nil:
+		return err
+	}
+	c.status = 200
+	c.body = map[string]string{"token": secret}
+	c.event = "admin_token_revealed"
+	c.logFields = []any{"id", id}
+	return nil
 }
 
 func (c *securityCall) enrollmentSecret() ([]byte, error) {

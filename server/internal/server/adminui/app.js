@@ -75,6 +75,7 @@ const ICONS = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   download: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   shield: '<path d="M12 21.5s7.5-3.6 7.5-9.6V5.6L12 2.8 4.5 5.6v6.3c0 6 7.5 9.6 7.5 9.6z"/><path d="m9 12 2 2 4-4"/>',
   passkey: '<circle cx="9" cy="7.5" r="4"/><path d="M2.5 20.5a6.5 6.5 0 0 1 10-5.5"/><circle cx="18" cy="13.5" r="2.5"/><path d="M18 16v5.5M18 19.5h2"/>',
 };
@@ -166,7 +167,8 @@ const ERR = {
   invalid_password: '密码至少 10 个字符', password_managed_by_config: '密码由服务器 config.toml 的 admin_password_hash 管理，请在那里修改',
   bad_origin: '请求来源不正确，请刷新页面后重试', invalid_input: '输入格式不正确', unsupported_content_type: '请求格式不正确',
   invalid_name: '名称需为 1–40 个字符，且不能包含控制字符', invalid_packages: '包名格式不正确，或超过 50 个', invalid_expires_at: '到期时间必须晚于现在',
-  name_taken: '已有同名的令牌', revoked: '该令牌已作废，不能修改', invalid_id: '设备 ID 只能包含字母、数字、- 和 _，以字母或数字开头，最长 32 位',
+  name_taken: '已有同名的令牌', revoked: '该令牌已作废，不能修改',
+  token_not_viewable: '这个令牌创建于旧版本，服务器只存了哈希，无法查看', invalid_id: '设备 ID 只能包含字母、数字、- 和 _，以字母或数字开头，最长 32 位',
   id_taken: '这个设备 ID 已被使用，作废的设备也占用 ID', invalid_to: '包名格式不正确', invalid_title: '标题不能为空，最长 256 个字符',
   invalid_body: '正文最长 4096 个字符', invalid_link: '链接最长 2048 个字符', invalid_channel: '类别名最长 40 个字符', invalid_importance: '重要性取值不正确',
   invalid_collapse_id: '替换标识最长 64 个字符，撤回时必填', invalid_user_id: '用户 ID 不正确', invalid_ttl: '有效期不正确',
@@ -1592,7 +1594,7 @@ function renderTokens() {
   const list = S.tokens;
   const active = list.filter(t => !t.revoked_at), revoked = list.filter(t => t.revoked_at);
   const out = [h('p', { class: 'page-intro' }, '调用接口时把令牌放在请求头 ', h('code', {}, 'Authorization: Bearer <令牌>'),
-    ' 里。完整令牌只在创建时显示一次，服务器只保存它的哈希。')];
+    ' 里。需要时可以点“查看”找回完整令牌，查看前要再输入一次管理员密码。')];
   out.push(h('section', { class: 'card' }, active.length ? h('div', { class: 'rows' }, active.map(tokenRow))
     : empty('tokens', '还没有可用的令牌', '新建一个令牌，给脚本或服务调用推送接口。', btn('新建令牌', { icon: 'plus', kind: 'primary', onClick: createToken }))));
   if (revoked.length) {
@@ -1641,6 +1643,7 @@ function tokenRow(t) {
         h('small', {}, `24 小时发送 ${fmtNum(t.sent_24h)}${t.failed_24h ? ` · 失败 ${fmtNum(t.failed_24h)}` : ''}`),
         h('small', {}, `累计请求 ${fmtNum(t.uses)} 次`))),
     t.revoked_at ? h('div', { class: 'row-actions' }) : h('div', { class: 'row-actions' },
+      btn('查看', { kind: 'sm', icon: 'eye', onClick: () => viewToken(t) }),
       btn('编辑', { kind: 'sm', icon: 'edit', onClick: () => editToken(t) }),
       btn('作废', { kind: 'sm danger', onClick: () => revokeToken(t) })));
 }
@@ -1691,13 +1694,42 @@ function createToken() {
       label: '创建', primary: true, onClick: async () => {
         const res = await api('POST', 'tokens', f.value());
         reload(loadTokens);
-        setTimeout(() => openDialog({
-          title: '令牌已创建', wide: true,
-          body: [banner('warn', strong('完整令牌只显示这一次。'), '关闭这个窗口后就再也看不到了，请现在复制保存。'),
-            field('令牌', codeBox(res.token, 'secret')),
-            field('调用示例', codeBox(curlExample(res.token, res.item.packages[0])), curlHint())],
-          actions: [{ label: '我已保存', primary: true }],
-        }), 0);
+        setTimeout(() => showToken('令牌已创建', res.token, res.item, '以后也可以在令牌列表里点“查看”找回。'), 0);
+      },
+    }],
+  });
+  f.focus();
+}
+function showToken(title, token, item, hint) {
+  if ($('app').hidden) return; // logged out while the request was in flight
+  openDialog({
+    title, wide: true,
+    body: [field('令牌', codeBox(token, 'secret'), hint),
+      field('调用示例', codeBox(curlExample(token, item.packages[0])), curlHint())],
+    actions: [{ label: '完成', primary: true }],
+  });
+}
+async function viewToken(t) {
+  if (!t.viewable) {
+    openDialog({
+      title: '无法查看令牌',
+      body: h('p', { class: 'confirm-text' }, '“', strong(t.name), '”创建于旧版本，服务器只存了它的哈希，找不回完整令牌。需要完整令牌时，新建一个令牌换给调用方，再作废这个。'),
+      actions: [{ label: '知道了', primary: true }],
+    });
+    return;
+  }
+  // The code field appears only when two-step verification is on.
+  if (!S.security) {
+    try { await loadSecurity(); } catch (e) { toast(errText(e), 'bad'); return; }
+  }
+  const f = reauthFields();
+  openDialog({
+    title: '查看令牌',
+    body: [h('p', { class: 'confirm-text' }, '输入管理员密码后显示“', strong(t.name), '”的完整令牌。'), f.el],
+    actions: [{ label: '取消' }, {
+      label: '查看', primary: true, onClick: async () => {
+        const res = await api('POST', `tokens/${t.id}/reveal`, f.value());
+        setTimeout(() => showToken(t.name, res.token, t), 0);
       },
     }],
   });

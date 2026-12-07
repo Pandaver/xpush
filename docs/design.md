@@ -62,6 +62,7 @@
 - 通行密钥登录要求在设备上完成用户验证，可独立于密码和验证码使用。RP ID 取访问域名，IP 入口和浏览器不信任的自签证书入口无法使用。删除通行密钥时注销它签发的会话。
 - SQLite 版本 3 新增恢复码表和通行密钥表，会话增加登录方法和凭据 ID。服务启动时迁移旧库，旧会话按密码登录处理。运行 `reset-admin-2fa` 会立即清除两步验证、恢复码、所有通行密钥和所有后台会话，保留管理员密码。
 - SQLite 版本 2 新增 `api_tokens`、`device_credentials`、`admin_sessions`。凭据和会话只存哈希，凭据另存六位前缀。启动时仅导入未见过的 API token，以及 ID 和哈希均未见过的设备。已作废记录保留。配置凭据可为空，后台修改立即更新鉴权缓存。
+- SQLite 版本 6 起 `api_tokens` 另存完整 token（`secret` 列），后台可以再次查看：`POST /admin/api/tokens/{id}/reveal` 需管理会话，并像关闭两步验证那样再验一次管理员密码，开了两步验证还要验证码，错误计入登录限速，成功记日志 `admin_token_revealed`（只记 id）。作废时清空 `secret`，已作废的返回 409 `revoked`。版本 6 之前建的 token 只有哈希，列表里 `viewable` 为 false，查看返回 409 `token_not_viewable`；配置里仍留着原文的，下次启动导入时补上。设备令牌和会话仍只存哈希。
 - `history` 保存目标包名与发送 token ID，`queue` 也记录 token ID 以便补回历史；后台发送记 0。设备作废会清空其队列，重置和作废都会断开其连接。
 - 模板包位于配置文件同目录的 `module.zip`（≤ 32 MiB），按文件修改时间重新读取；该文件不存在时使用镜像内置的 `/usr/local/share/xpush/module.zip`。`GET /admin/api/module` 需管理会话，返回模板版本、版本号、字节数及更新时间，无可用模板时返回 404 `no_module`。
 - `GET /admin/api/update` 需管理会话，返回 `enabled`、`current`、`latest`、`newer`、`checked_at`、`error` 和 `releases`（比当前版本新的正式版，从新到旧最多 10 个，含版本号、发布页地址、发布时间和不超过 16 KiB 的说明）。服务端只在收到这个请求时查询 `api.github.com/repos/Pandaver/xpush/releases`，不定时查询；跳过草稿、预发布和非 `vX.Y.Z` 标签。成功缓存 6 小时，失败缓存 10 分钟，`refresh=1` 距上次查询满 60 秒才重查，并发请求共用一次查询。失败时 `error` 为 `network`、`rate_limited` 或 `bad_response`，并保留上次成功的结果。`update_check = false` 时只返回 `enabled` 和 `current`，不访问外网。

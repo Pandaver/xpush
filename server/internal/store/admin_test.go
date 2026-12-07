@@ -33,13 +33,13 @@ func TestMigrateExistingDatabase(t *testing.T) {
 		t.Fatal("epoch lost")
 	}
 	var version, n int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
 		t.Fatal(version, err)
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM history JOIN queue USING(device,seq) WHERE history.pkg IS NULL AND history.token_id IS NULL AND queue.token_id IS NULL").Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if _, err = s.db.Exec("PRAGMA user_version=6"); err != nil {
+	if _, err = s.db.Exec("PRAGMA user_version=7"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -418,7 +418,7 @@ func TestMigrateVersionFourClients(t *testing.T) {
 	}
 	s := openStore(t, path)
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
 		t.Fatal(version, err)
 	}
 	devices, err := s.Devices(t.Context(), true, "a", time.Now())
@@ -431,5 +431,60 @@ func TestMigrateVersionFourClients(t *testing.T) {
 	var seq int
 	if err := s.db.QueryRow("SELECT seq FROM devices WHERE id='a'").Scan(&seq); err != nil || seq != 42 {
 		t.Fatal(seq, err)
+	}
+}
+
+func TestTokenSecrets(t *testing.T) {
+	s := openStore(t, ":memory:")
+	ctx := t.Context()
+	read := func(id int64) (string, error) {
+		var secret string
+		err := s.AdminTransaction(ctx, func(tx *AdminTx) error {
+			var err error
+			secret, err = tx.TokenSecret(id)
+			return err
+		})
+		return secret, err
+	}
+	viewable := func(id int64) bool {
+		list, err := s.Tokens(ctx, id, time.Now())
+		if err != nil || len(list) != 1 {
+			t.Fatal(list, err)
+		}
+		return list[0].Viewable
+	}
+	name, secret := "app", NewSecret()
+	id, err := s.CreateToken(ctx, TokenPatch{Name: &name}, secret, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read(id); err != nil || got != secret || !viewable(id) {
+		t.Fatal("new token not viewable", err)
+	}
+	// A row from before version 6 has only its hash until the config that holds it is imported.
+	if _, err := s.db.Exec("UPDATE api_tokens SET secret=NULL WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(id); !errors.Is(err, ErrNoSecret) || viewable(id) {
+		t.Fatal("hash-only token viewable", err)
+	}
+	if err := s.Import(ctx, config.Config{API: []config.Credential{{Name: "other", Token: secret}}}, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read(id); err != nil || got != secret {
+		t.Fatal("config import did not restore secret", err)
+	}
+	if err := s.RevokeToken(ctx, id, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(id); !errors.Is(err, ErrRevoked) || viewable(id) {
+		t.Fatal("revoked token viewable", err)
+	}
+	var stored *string
+	if err := s.db.QueryRow("SELECT secret FROM api_tokens WHERE id=?", id).Scan(&stored); err != nil || stored != nil {
+		t.Fatal("revoked secret kept", err)
+	}
+	if _, err := read(id + 1); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
 	}
 }
