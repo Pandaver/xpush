@@ -138,6 +138,7 @@ svg{flex:none}
 .bar{display:flex;gap:3px;height:10px;border-radius:99px;overflow:hidden;background:var(--gray-soft)}
 .bar i{display:block;height:100%;flex:0 0 0;transition:flex-grow .5s ease}
 .bar .g{background:var(--green)}.bar .y{background:var(--amber)}.bar .b{background:var(--blue)}
+.bar .on,.legend .on{opacity:.5}
 .legend{list-style:none;margin:11px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--text-2)}
 .legend li{display:flex;align-items:center;gap:6px}
 .legend i{width:8px;height:8px;border-radius:3px;display:inline-block}
@@ -275,10 +276,10 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
   </article>
   <article class="card">
     <div class="card-h"><h2>心跳与耗电</h2><span class="muted num" id="hbTotal"></span></div>
-    <div class="ratio"><b id="ratioV">—</b><span id="ratioK">顺带比例</span></div>
-    <div class="bar"><i class="g" id="barG"></i><i class="y" id="barY"></i><i class="b" id="barB"></i></div>
+    <div class="ratio"><b id="ratioV">—</b><span id="ratioK">无需单独唤醒</span></div>
+    <div class="bar"><i class="g" id="barG"></i><i class="g on" id="barO"></i><i class="y" id="barY"></i><i class="b" id="barB"></i></div>
     <ul class="legend" id="legend"></ul>
-    <p class="note">顺带心跳借用其他应用的网络活动发出，几乎不额外耗电；定时心跳需要单独唤醒网络，越少越省电。</p>
+    <p class="note">顺带心跳借其他应用刚唤醒的网络发出，网络已开是到点时网络正在使用，比如你在用手机，这两种都几乎不额外耗电。定时心跳要单独唤醒网络，越少越省电。</p>
     <div class="sub-h">各网络学到的心跳间隔</div>
     <ul class="list" id="netList"></ul>
   </article>
@@ -548,16 +549,16 @@ function renderStatus(s) {
   $('sHb').innerHTML = interval(s.t_current, true);
   if (s.version) $('ver').textContent = 'v' + String(s.version).replace(/^v/, '') + ' · 低功耗推送';
 
-  const c = [s.ping_piggyback, s.ping_backstop, s.ping_probe].map(v => Number.isFinite(v) ? v : 0);
-  const total = c[0] + c[1] + c[2];
+  const c = [s.ping_piggyback, s.ping_radio_on, s.ping_backstop, s.ping_probe].map(v => Number.isFinite(v) ? v : 0);
+  const total = c.reduce((a, b) => a + b, 0);
   $('hbTotal').textContent = total ? `共 ${total} 次心跳` : '';
-  [$('barG'), $('barY'), $('barB')].forEach((b, i) => b.style.flexGrow = c[i]);
+  [$('barG'), $('barO'), $('barY'), $('barB')].forEach((b, i) => { b.style.flexGrow = c[i]; b.style.display = c[i] ? '' : 'none'; });
   const rv = $('ratioV');
   if (total < 5) { rv.hidden = true; $('ratioK').textContent = total ? `数据积累中 · 已有 ${total} 次心跳，满 5 次后显示比例` : '数据积累中 · 还没有心跳记录'; }
-  else { const pct = Math.round(100 * c[0] / total); rv.hidden = false; rv.textContent = pct + '%'; rv.style.setProperty('--ratio', pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--amber)' : 'var(--gray)'); $('ratioK').textContent = '顺带比例'; }
+  else { const pct = Math.round(100 * (c[0] + c[1]) / total); rv.hidden = false; rv.textContent = pct + '%'; rv.style.setProperty('--ratio', pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--amber)' : 'var(--gray)'); $('ratioK').textContent = '无需单独唤醒'; }
   const lg = $('legend'); lg.replaceChildren();
-  [['顺带', 'var(--green)', c[0]], ['定时', 'var(--amber)', c[1]], ['探测', 'var(--blue)', c[2]]].forEach(([n, col, v]) => {
-    const li = el('li'); const i = el('i'); i.style.background = col; li.append(i, el('span', null, n), el('b', null, v)); lg.append(li);
+  [['顺带', 'var(--green)', c[0]], ['网络已开', 'var(--green)', c[1], 'on'], ['定时', 'var(--amber)', c[2]], ['探测', 'var(--blue)', c[3]]].forEach(([n, col, v, cls]) => {
+    const li = el('li'); const i = el('i', cls); i.style.background = col; li.append(i, el('span', null, n), el('b', null, v)); lg.append(li);
   });
 
   const nl = $('netList'); nl.replaceChildren();
