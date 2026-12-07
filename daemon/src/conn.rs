@@ -45,6 +45,16 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type Probe = LocalFuture<'static, io::Result<Option<NetworkInfo>>>;
 /// How long another network must stay the default before the connection follows it.
 const SWITCH_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
+/// How long after a backstop's pong the radio edge that ping caused may still be on its way.
+const EDGE_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 1000 });
+/// A backstop ping that has not yet shown whether it woke the radio. Sent while the radio was
+/// idle, it raises an idle-to-active edge on this connection's network by the time its pong
+/// arrives; sent while the radio was already on, for example while the phone is in use, it
+/// raises none and cost no extra radio wake.
+struct Unsettled {
+    edge: bool,
+    due: Option<(Instant, Guard)>,
+}
 /// A pending move to the default network, keeping the device awake until it is decided.
 struct Follow {
     index: u32,
@@ -589,6 +599,7 @@ impl Engine {
         ));
         let mut icons: HashMap<String, Vec<oneshot::Sender<Option<String>>>> = HashMap::new();
         let mut pong: Option<(Instant, Guard)> = None;
+        let mut unsettled: Option<Unsettled> = None;
         // Following the default network: one lookup in flight, whether the network changed
         // again while it ran, and the move it may lead to.
         let mut probe: Option<Probe> = None;
@@ -604,6 +615,7 @@ impl Engine {
                 Network(Event),
                 Probe(io::Result<Option<NetworkInfo>>),
                 Follow,
+                Settled,
             }
             // A due move waits for the outstanding ping, so its outcome stays with this network.
             let follow_due = follow
@@ -621,6 +633,8 @@ impl Engine {
                 result = optional(probe.as_mut()) => Ready::Probe(result),
                 _ = optional(follow_due.map(tokio::time::sleep_until)) => Ready::Follow,
                 event = net_event(&mut self.events) => Ready::Network(event),
+                // After network events, so an edge already received is counted first.
+                _ = optional(unsettled.as_ref().and_then(|u| u.due.as_ref()).map(|(at, _)| tokio::time::sleep_until(*at))) => Ready::Settled,
                 _ = optional(hb.deadline(self.clock.now()).map(|due| self.clock.until(due))) => Ready::Alarm,
             };
             let check_alarm = matches!(ready, Ready::Alarm | Ready::Network(_));
@@ -696,6 +710,9 @@ impl Engine {
                             Incoming::Pong => {
                                 if hb.pong(now) {
                                     pong.take();
+                                    if let Some(u) = unsettled.as_mut() {
+                                        u.due = Some((Instant::now() + EDGE_SETTLE, self.locks.guard()));
+                                    }
                                     self.sync(hb).map_err(Disconnect::State)?;
                                 } else if hb.pending.is_some() {
                                     return Err(Disconnect::PongTimeout);
@@ -763,9 +780,20 @@ impl Engine {
                         }
                     }
                 }
+                Ready::Settled => {
+                    // No edge followed the ping: the radio was already on when it went out.
+                    if unsettled.take().is_some_and(|u| !u.edge) {
+                        let mut s = self.stats.borrow_mut();
+                        s.ping_backstop = s.ping_backstop.saturating_sub(1);
+                        s.ping_radio_on += 1;
+                    }
+                }
                 Ready::Network(Event::Radio(id)) => {
                     if net.matches(id) {
                         self.stats.borrow_mut().radio.matched += 1;
+                        if let Some(u) = unsettled.as_mut() {
+                            u.edge = true;
+                        }
                         ping = hb.radio(self.clock.now());
                     }
                 }
@@ -812,6 +840,10 @@ impl Engine {
                     Ping::Probe => s.ping_probe += 1,
                     Ping::Piggyback => s.ping_piggyback += 1,
                 }
+                unsettled = (kind == Ping::Backstop).then_some(Unsettled {
+                    edge: false,
+                    due: None,
+                });
             }
         }
     }

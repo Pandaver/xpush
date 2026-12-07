@@ -571,6 +571,74 @@ async fn switch_scenario() {
     task.abort();
 }
 #[tokio::test(flavor = "current_thread")]
+async fn backstop_without_a_radio_edge_counts_as_radio_on() {
+    tokio::task::LocalSet::new()
+        .run_until(timeout(Duration::from_secs(10), radio_on_scenario()))
+        .await
+        .unwrap();
+}
+async fn radio_on_scenario() {
+    let dir = Temp::new();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = "radio".to_string();
+    let clock = Manual::new();
+    let delivery = delivery(&dir.0, clock.clone(), Rc::new(FakePost::default()));
+    let config = Rc::new(state::Config {
+        server: format!("ws://{}/ws", server.local_addr().unwrap()),
+        token: token.clone(),
+        ..Default::default()
+    });
+    let stats = state::Status::new(config.server.clone(), "boottime", Default::default());
+    let (events, rx) = broadcast::channel(32);
+    let engine = conn::Engine {
+        config,
+        clock: clock.clone(),
+        locks: delivery.locks.clone(),
+        monitor: Rc::new(FakeNet),
+        routes: Rc::new(FakeNet),
+        events: rx,
+        delivery: delivery.clone(),
+        store: Rc::new(state::Store::open(&dir.0, 0).unwrap()),
+        stats: stats.clone(),
+        log: delivery.log.clone(),
+    };
+    let task = tokio::task::spawn_local(engine.run());
+    let mut peer = accept(&server, &token).await;
+    recv(&mut peer).await;
+    send(&mut peer, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(|| stats.borrow().connected).await;
+    let counts = || {
+        let s = stats.borrow();
+        (s.ping_backstop, s.ping_radio_on)
+    };
+
+    // The radio is already on: the backstop raises no edge on this connection's network, so it
+    // woke nothing. An edge on another network says nothing about this one.
+    clock.set(240_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    assert_eq!(counts(), (1, 0));
+    events.send(netmon::Event::Radio(Some(118))).unwrap();
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| counts() == (0, 1)).await;
+
+    // The radio was idle: the ping's own edge may arrive just after the pong.
+    clock.set(480_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    send(&mut peer, json!({"t":"P"})).await;
+    events.send(netmon::Event::Radio(Some(115))).unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(counts(), (1, 1));
+
+    // A backstop whose pong never comes stays a backstop.
+    clock.set(720_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    drop(peer);
+    observed(|| !stats.borrow().connected).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(counts(), (2, 1));
+    task.abort();
+}
+#[tokio::test(flavor = "current_thread")]
 async fn direct_first_and_the_vpn_only_when_direct_fails() {
     tokio::task::LocalSet::new()
         .run_until(timeout(Duration::from_secs(20), vpn_scenario()))
@@ -832,6 +900,7 @@ fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
         "nets",
         "ping_piggyback",
         "ping_backstop",
+        "ping_radio_on",
         "ping_probe",
         "pong_timeouts",
         "reconnects",

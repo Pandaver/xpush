@@ -216,6 +216,8 @@ pub struct Status {
     pub nets: Networks,
     pub ping_piggyback: u64,
     pub ping_backstop: u64,
+    /// Backstops sent while the radio was already on, so they woke nothing.
+    pub ping_radio_on: u64,
     pub ping_probe: u64,
     pub pong_timeouts: u64,
     pub reconnects: u64,
@@ -302,6 +304,7 @@ impl Status {
             nets,
             ping_piggyback: 0,
             ping_backstop: 0,
+            ping_radio_on: 0,
             ping_probe: 0,
             pong_timeouts: 0,
             reconnects: 0,
