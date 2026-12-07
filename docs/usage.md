@@ -2,7 +2,7 @@
 
 ## 发消息
 
-使用管理员为调用方创建的 API token。忘了的话，可以在后台令牌页点“查看”找回完整值。下面的 `$XPUSH` 代表服务器地址：直连部署是 `https://<服务器IP>:8443`，反代部署是 `https://<域名>`。
+使用管理员为调用方创建的 API token。忘了的话，可以在后台令牌页点“查看”找回完整值。旧版本在后台创建的令牌只存了哈希，找不回，需要新建一个换上。下面的 `$XPUSH` 代表服务器地址：直连部署是 `https://<服务器IP>:8443`，反代部署是 `https://<域名>`。
 
 ```bash
 curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' \

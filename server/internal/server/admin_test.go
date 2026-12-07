@@ -259,8 +259,8 @@ func TestAdminTokenLifecycle(t *testing.T) {
 	a.request(t, "GET", "/api/stats", b.Token, "", nil, 401)
 	a.call(t, "PATCH", path, `{"packages":[],"expires_at":null}`, 200)
 	a.request(t, "GET", "/api/stats", b.Token, "", nil, 200)
-	if !b.Item.Viewable {
-		t.Fatal("new token not viewable")
+	if list := a.call(t, "GET", tokens, "", 200).Body.Bytes(); !b.Item.Viewable || bytes.Contains(list, []byte(b.Token)) || bytes.Contains(list, []byte(config.Digest(b.Token))) {
+		t.Fatal("token list leaks or hides the secret")
 	}
 	errorCode(t, a.call(t, "POST", path+"/reveal", "{}", 400).Body.Bytes(), "invalid_input")
 	errorCode(t, a.call(t, "POST", path+"/reveal", identityBody("wrong-password", ""), 401).Body.Bytes(), "bad_password")

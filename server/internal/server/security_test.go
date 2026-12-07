@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +182,15 @@ func TestFactorSensitiveChangesAndSetup(t *testing.T) {
 	a := &adminClient{fixture: setup(t, 120), password: token()}
 	a.cookie = a.call(t, "POST", setupPath, fmt.Sprintf(`{"password":%q,"token":%q}`, a.password, a.app.setupToken), 204).Result().Cookies()[0]
 	result := enroll(t, a)
+	// Viewing a token needs the second factor; a failed lookup must not consume it.
+	created := decode[tokenResult](t, a.call(t, "POST", adminBase+"tokens", `{"name":"app"}`, 201).Body.Bytes())
+	reveal := adminBase + "tokens/" + strconv.FormatInt(created.Item.ID, 10) + "/reveal"
+	errorCode(t, a.call(t, "POST", reveal, fmt.Sprintf(`{"password":%q}`, a.password), 401).Body.Bytes(), "code_required")
+	errorCode(t, a.call(t, "POST", adminBase+"tokens/999/reveal", identityBody(a.password, result.codes[9]), 404).Body.Bytes(), "not_found")
+	if got := decode[struct{ Token string }](t, a.call(t, "POST", reveal, identityBody(a.password, result.codes[9]), 200).Body.Bytes()).Token; got != created.Token {
+		t.Fatal("revealed a different token")
+	}
+	errorCode(t, a.call(t, "POST", reveal, identityBody(a.password, result.codes[9]), 401).Body.Bytes(), "bad_code")
 	a.call(t, "POST", passwordPath, fmt.Sprintf(`{"current":%q,"new":%q}`, a.password, token()), 401)
 	a.call(t, "POST", passwordPath, fmt.Sprintf(`{"current":%q,"new":"bad","code":%q}`, a.password, result.codes[0]), 400)
 	a.call(t, "POST", adminBase+"passkeys/options", identityBody(a.password, result.codes[0]), 400, asHost("[::1]:8443"))

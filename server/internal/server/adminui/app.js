@@ -1718,18 +1718,18 @@ async function viewToken(t) {
     });
     return;
   }
-  // The code field appears only when two-step verification is on.
-  if (!S.security) {
-    try { await loadSecurity(); } catch (e) { toast(errText(e), 'bad'); return; }
-  }
+  // Fresh state: the code field appears only when two-step verification is on,
+  // and another tab may have turned it on since the security page was loaded.
+  try { await loadSecurity(); } catch (e) { toast(errText(e), 'bad'); return; }
   const f = reauthFields();
   openDialog({
     title: '查看令牌',
     body: [h('p', { class: 'confirm-text' }, '输入管理员密码后显示“', strong(t.name), '”的完整令牌。'), f.el],
     actions: [{ label: '取消' }, {
-      label: '查看', primary: true, onClick: async () => {
+      label: '查看', primary: true, onClick: async dlg => {
         const res = await api('POST', `tokens/${t.id}/reveal`, f.value());
-        setTimeout(() => showToken(t.name, res.token, t), 0);
+        // Closed while the request was in flight: the user no longer wants it shown.
+        if (dlg.el.isConnected) setTimeout(() => showToken(t.name, res.token, t), 0);
       },
     }],
   });
