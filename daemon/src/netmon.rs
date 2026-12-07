@@ -408,6 +408,8 @@ pub enum Event {
     Change,
     Rules,
     Radio(Option<u32>),
+    /// The kernel dropped uevents; any of them may have been a radio edge.
+    RadioLost,
 }
 pub fn subscribe() -> io::Result<Netlink> {
     // IPv4/IPv6 interface addresses, routes and policy rules.

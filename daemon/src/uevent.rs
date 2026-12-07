@@ -90,7 +90,10 @@ pub async fn listen(
     let mut last = None;
     loop {
         let p = match sock.packet().await {
-            Err(e) if e.raw_os_error() == Some(libc::ENOBUFS) => continue,
+            Err(e) if e.raw_os_error() == Some(libc::ENOBUFS) => {
+                let _ = events.send(Event::RadioLost);
+                continue;
+            }
             r => r?,
         };
         if let Some(Event::Radio(id)) = active(&p) {

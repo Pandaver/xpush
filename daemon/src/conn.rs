@@ -50,9 +50,9 @@ const EDGE_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 300 } else {
 /// A backstop ping that has not yet shown whether it woke the radio. Sent while the radio was
 /// idle, it raises an idle-to-active edge on this connection's network by the time its pong
 /// arrives; sent while the radio was already on, for example while the phone is in use, it
-/// raises none and cost no extra radio wake.
+/// raises none and cost no extra radio wake. Any edge, network change or lost event ends the
+/// question in favour of a backstop.
 struct Unsettled {
-    edge: bool,
     due: Option<(Instant, Guard)>,
 }
 /// A pending move to the default network, keeping the device awake until it is decided.
@@ -600,6 +600,8 @@ impl Engine {
         let mut icons: HashMap<String, Vec<oneshot::Sender<Option<String>>>> = HashMap::new();
         let mut pong: Option<(Instant, Guard)> = None;
         let mut unsettled: Option<Unsettled> = None;
+        // Only a network whose radio edges reach us can show that a ping raised none.
+        let mut edges_seen = false;
         // Following the default network: one lookup in flight, whether the network changed
         // again while it ran, and the move it may lead to.
         let mut probe: Option<Probe> = None;
@@ -782,7 +784,7 @@ impl Engine {
                 }
                 Ready::Settled => {
                     // No edge followed the ping: the radio was already on when it went out.
-                    if unsettled.take().is_some_and(|u| !u.edge) {
+                    if unsettled.take().is_some() && self.stats.borrow().uevent_active {
                         let mut s = self.stats.borrow_mut();
                         s.ping_backstop = s.ping_backstop.saturating_sub(1);
                         s.ping_radio_on += 1;
@@ -791,13 +793,15 @@ impl Engine {
                 Ready::Network(Event::Radio(id)) => {
                     if net.matches(id) {
                         self.stats.borrow_mut().radio.matched += 1;
-                        if let Some(u) = unsettled.as_mut() {
-                            u.edge = true;
-                        }
+                        edges_seen = true;
+                        unsettled = None;
                         ping = hb.radio(self.clock.now());
                     }
                 }
+                Ready::Network(Event::RadioLost) => unsettled = None,
                 Ready::Network(Event::Change | Event::Rules) => {
+                    // Covers a lagged event channel too, which arrives as a change.
+                    unsettled = None;
                     let _guard = self.locks.guard();
                     match self.routes.identify(addr).await {
                         Ok(None) => return Err(Disconnect::AddressRemoved),
@@ -806,6 +810,7 @@ impl Engine {
                                 hb.lost(self.clock.now(), wall(), false);
                                 hb.connected(&n.key, self.clock.now(), wall());
                                 pong.take();
+                                edges_seen = false;
                                 self.sync(hb).map_err(Disconnect::State)?;
                             }
                             let mut s = self.stats.borrow_mut();
@@ -840,10 +845,8 @@ impl Engine {
                     Ping::Probe => s.ping_probe += 1,
                     Ping::Piggyback => s.ping_piggyback += 1,
                 }
-                unsettled = (kind == Ping::Backstop).then_some(Unsettled {
-                    edge: false,
-                    due: None,
-                });
+                unsettled = (kind == Ping::Backstop && edges_seen && s.uevent_active)
+                    .then_some(Unsettled { due: None });
             }
         }
     }

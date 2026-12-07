@@ -602,6 +602,7 @@ async fn radio_on_scenario() {
         stats: stats.clone(),
         log: delivery.log.clone(),
     };
+    stats.borrow_mut().uevent_active = true;
     let task = tokio::task::spawn_local(engine.run());
     let mut peer = accept(&server, &token).await;
     recv(&mut peer).await;
@@ -611,31 +612,69 @@ async fn radio_on_scenario() {
         let s = stats.borrow();
         (s.ping_backstop, s.ping_radio_on)
     };
+    let successes = || stats.borrow().nets["mobile"].successes;
+    let settle = || tokio::time::sleep(Duration::from_millis(600));
 
-    // The radio is already on: the backstop raises no edge on this connection's network, so it
-    // woke nothing. An edge on another network says nothing about this one.
+    // No radio edge has reached this connection yet, so its silence proves nothing.
     clock.set(240_000);
     assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
-    assert_eq!(counts(), (1, 0));
-    events.send(netmon::Event::Radio(Some(118))).unwrap();
     send(&mut peer, json!({"t":"P"})).await;
-    observed(|| counts() == (0, 1)).await;
+    observed(|| successes() == 1).await;
+    settle().await;
+    assert_eq!(counts(), (1, 0));
+    // Another app's edge, too early to ride, shows the edges are visible.
+    clock.set(300_000);
+    events.send(netmon::Event::Radio(Some(115))).unwrap();
+    observed(|| stats.borrow().radio.matched == 1).await;
 
-    // The radio was idle: the ping's own edge may arrive just after the pong.
+    // The radio is already on: the backstop raises no edge on this network, so it woke nothing.
+    // An edge on another network says nothing about this one.
     clock.set(480_000);
     assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    events.send(netmon::Event::Radio(Some(118))).unwrap();
     send(&mut peer, json!({"t":"P"})).await;
-    events.send(netmon::Event::Radio(Some(115))).unwrap();
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(counts(), (1, 1));
+    observed(|| counts() == (1, 1)).await;
 
-    // A backstop whose pong never comes stays a backstop.
+    // The radio was idle: the ping's own edge may arrive only after the pong.
     clock.set(720_000);
     assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
-    drop(peer);
-    observed(|| !stats.borrow().connected).await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| successes() == 3).await;
+    events.send(netmon::Event::Radio(Some(115))).unwrap();
+    settle().await;
     assert_eq!(counts(), (2, 1));
+
+    // A probe is never reclassified.
+    clock.set(1_080_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| stats.borrow().nets["mobile"].t == 360).await;
+    assert_eq!((counts(), stats.borrow().ping_probe), ((2, 1), 1));
+
+    // A network change or lost uevents may have hidden the edge.
+    clock.set(1_440_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    events.send(netmon::Event::Rules).unwrap();
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| successes() == 1).await;
+    settle().await;
+    clock.set(1_800_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    events.send(netmon::Event::RadioLost).unwrap();
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| successes() == 2).await;
+    settle().await;
+    assert_eq!(counts(), (4, 1));
+
+    // Without a working uevent listener nothing is reclassified.
+    stats.borrow_mut().uevent_active = false;
+    clock.set(2_160_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    send(&mut peer, json!({"t":"P"})).await;
+    observed(|| successes() == 3).await;
+    settle().await;
+    assert_eq!(counts(), (5, 1));
+    drop(peer);
     task.abort();
 }
 #[tokio::test(flavor = "current_thread")]
