@@ -65,7 +65,7 @@ xpushd 在 Android 上以 root 运行，维持一条 TLS 1.3 WebSocket 连接，
 - root 执行 `xpushd status` 获取内存 JSON。未启动时输出 `{"running":false}`。`connected_since`、`last_msg_at` 等时间用 Unix 秒，尚无值返回 null。`nets[key]` 给出 `t`（秒）、`successes`、`evidence` 和 `locked_until`（Unix 秒，0 表示没有锁定）。`msgs_received` 包括补发帧，`msgs_failed` 按最终 ACK 的错误分类。
 - 用 `xpushd notify '{"to":"目标包名","title":"本地测试"}'` 测试常驻 notifier、包名单、同包间隔与结果。控制请求使用本地序号；服务端 ACK 只由 WS 消息推进。目录下只有 state.json 保存协议进度和心跳学习，status 由控制 socket 即时生成。
 - 若 `auth_failed=true`，修正配置后向 status 中的 pid 发送 SIGHUP，或重启守护进程。SIGHUP 先校验新配置；成功后在同一 flock 下重建连接和 notifier，保留已持久化的学习与 ACK，以及进程内统计。
-- 排查功耗时先关闭 WebUI，记录观察窗两端的 status，按增量计算兜底占比 `Δping_backstop / (Δping_backstop + Δping_probe + Δping_piggyback)`。同时检查 `alarm_clock`、`uevent_active`、`iface`、`pong_timeouts` 和 `notifier_restarts`。在 root 调试终端可查看 `/proc/<pid>/task/`、`/proc/<pid>/fdinfo/`、两份轮转日志和系统唤醒统计；持续运行诊断工具会改变测量条件。
+- 排查功耗时先关闭 WebUI，记录观察窗两端的 status，按增量计算兜底占比 `Δping_backstop / (Δping_backstop + Δping_radio_on + Δping_probe + Δping_piggyback)`；`ping_radio_on` 是发出时射频已经开着的兜底心跳，不算单独唤醒。同时检查 `alarm_clock`、`uevent_active`、`iface`、`pong_timeouts` 和 `notifier_restarts`。在 root 调试终端可查看 `/proc/<pid>/task/`、`/proc/<pid>/fdinfo/`、两份轮转日志和系统唤醒统计；持续运行诊断工具会改变测量条件。
 - Linux 容器可验证协议、时钟调度和进程管理。真机验收需测 API 34+ 的 sysfs/SELinux 权限、netd DNS、网关邻居和 netId、真实 notifier、灭屏及 Doze 下行延迟，以及 24 h 兜底占比。通知已经在 Android 侧产生、而进程在 ACK 持久化前被杀，跨进程恢复仍存在重投窗口；相同 seq 的显示替换依赖 notifier 约定的稳定 tag/id。
 
 ## T3 本机验收记录
