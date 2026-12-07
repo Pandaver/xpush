@@ -128,7 +128,7 @@ JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答�
 
 - 所有空闲时长、T、退避都用 `CLOCK_BOOTTIME`。tokio 的 `Instant`/`sleep` 是 MONOTONIC，深睡不走，**禁止**用于超过 30 s 的定时。
 - 长定时（兜底心跳、重连退避、失败重试）用一个 `timerfd_create(CLOCK_BOOTTIME_ALARM)`（失败则退回 `CLOCK_BOOTTIME` 并告警），注册到 tokio（`AsyncFd`）。任何时刻最多一个长定时生效。
-- 短等待（pong 10 s、图标 5 s、notifier 10 s、连接各步骤）用 tokio 定时器，期间持有 wakelock。
+- 短等待（pong 10 s、图标 5 s、notifier 10 s、连接各步骤、兜底心跳收到 P 后判断射频是否已开的 1 s）用 tokio 定时器，期间持有 wakelock。
 - wakelock：进程内引用计数的 guard；计数 0→1 时写 `/sys/power/wake_lock`（`xpushd <30 s 超时纳秒>`），1→0 时写 `wake_unlock`。
 - **唤醒交接线程**：一个独立线程，用自己的 epoll（`EPOLLIN|EPOLLET|EPOLLWAKEUP`）监视 WS socket 和 timerfd；有事件时写一个 5 s 自动过期的 `xpushd_rx` wakelock 后继续 `epoll_wait`。这样内核唤醒到 tokio 处理之间不会重新入睡。
 - 空闲时进程完全阻塞，除一个兜底 timerfd 外没有任何定时器。
@@ -150,7 +150,7 @@ JSON 文本帧。**服务器只在两种情况下发帧：下发消息、应答�
 - **成功的定义**：心跳发出后 10 s 内收到 P。搭车和兜底心跳成功都计数（上限 3）。
 - **向上试探**：成功数 ≥ 3 且未锁定 → 试探目标 P = min(T+步长, 上限)；试探期间空闲未到 P 不发任何心跳，到 P 后第一个射频 active 事件就发（搭车试探），否则兜底定时器在空闲 = P 时发。试探成功则 T = P、计数清零；失败则 T 不变、该网络锁定试探 24 h。
 - **向下调整**：非试探心跳（兜底或搭车）失败后立刻重连；若重连 15 s 内成功（说明网络正常，大概率是 NAT 超时）记一次“超时证据”，连续 2 次证据 → T = max(下限, T−步长) 并锁定试探 24 h。重连失败的不算证据（是网络问题）。
-- 统计区分 `ping_piggyback`、`ping_backstop`、`ping_radio_on`、`ping_probe`。兜底心跳发出时射频可能已经开着，比如用户正在用手机，这时等不到搭车要的“空闲变活跃”，到 T 才发，但并没有单独唤醒射频。区分办法：射频空闲时，心跳本身会让本连接所在网络产生一次 `STATE=active`；射频已开时不会。兜底心跳发出时先记为 `ping_backstop`，收到 P 后再等 1 s（持 wakelock，让心跳或 P 引起的事件到齐），其间没有收到本网络的射频事件，就改记为 `ping_radio_on`。P 没有按时收到的仍记为兜底。只影响统计，不改变心跳的发送和 T 的学习。
+- 统计区分 `ping_piggyback`、`ping_backstop`、`ping_radio_on`、`ping_probe`。兜底心跳发出时射频可能已经开着，比如用户正在用手机，这时等不到搭车要的“空闲变活跃”，到 T 才发，但并没有单独唤醒射频。区分办法：射频空闲时，心跳本身会让本连接所在网络产生一次 `STATE=active`；射频已开时不会。兜底心跳发出时先记为 `ping_backstop`。从发出到收到 P 后再过 1 s（持 wakelock，让心跳或 P 引起的事件到齐），本网络只要出现一次射频活跃事件，就保持兜底并立即结束判断；一直没有，才改记为 `ping_radio_on`。改记的前提是事件监听正常，并且本次连接已经在当前网络上收到过射频事件，证明这个网络的事件看得见；VPN、没装 idletimer 规则的接口等情况一律算兜底。P 没按时收到、期间网络变化、事件通道溢出或内核丢了 uevent 的，也算兜底。只影响统计，不改变心跳的发送和 T 的学习。
 
 ### 3.4 连接与重连
 

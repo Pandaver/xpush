@@ -557,7 +557,8 @@ function renderStatus(s) {
   if (total < 5) { rv.hidden = true; $('ratioK').textContent = total ? `数据积累中 · 已有 ${total} 次心跳，满 5 次后显示比例` : '数据积累中 · 还没有心跳记录'; }
   else { const pct = Math.round(100 * (c[0] + c[1]) / total); rv.hidden = false; rv.textContent = pct + '%'; rv.style.setProperty('--ratio', pct >= 80 ? 'var(--green)' : pct >= 50 ? 'var(--amber)' : 'var(--gray)'); $('ratioK').textContent = '无需单独唤醒'; }
   const lg = $('legend'); lg.replaceChildren();
-  [['顺带', 'var(--green)', c[0]], ['网络已开', 'var(--green)', c[1], 'on'], ['定时', 'var(--amber)', c[2]], ['探测', 'var(--blue)', c[3]]].forEach(([n, col, v, cls]) => {
+  // A daemon older than this page has no radio-on count; leave that entry out rather than show 0.
+  [['顺带', 'var(--green)', c[0]], ...(Number.isFinite(s.ping_radio_on) ? [['网络已开', 'var(--green)', c[1], 'on']] : []), ['定时', 'var(--amber)', c[2]], ['探测', 'var(--blue)', c[3]]].forEach(([n, col, v, cls]) => {
     const li = el('li'); const i = el('i', cls); i.style.background = col; li.append(i, el('span', null, n), el('b', null, v)); lg.append(li);
   });
 
