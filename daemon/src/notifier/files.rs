@@ -15,7 +15,7 @@ fn fd_path(file: &File) -> PathBuf {
 }
 
 // Pin the root-owned directory: the parent /data/local/tmp is writable by shell.
-pub(super) fn install_dex(module: &Path, dest: &Path) -> io::Result<File> {
+pub(crate) fn install_dex(module: &Path, dest: &Path) -> io::Result<File> {
     match fs::create_dir(dest) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         r => r?,
@@ -68,7 +68,7 @@ pub(super) fn install_dex(module: &Path, dest: &Path) -> io::Result<File> {
     Ok(dir)
 }
 
-pub(super) fn classpath(dir: &File) -> PathBuf {
+pub(crate) fn classpath(dir: &File) -> PathBuf {
     fd_path(dir).join("notifier.dex")
 }
 
@@ -118,6 +118,6 @@ impl IconBuffer {
     }
 }
 
-pub(super) fn inherit(fd: RawFd) -> io::Result<()> {
+pub(crate) fn inherit(fd: RawFd) -> io::Result<()> {
     checked(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) })
 }

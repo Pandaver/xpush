@@ -25,7 +25,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
-mod files;
+pub(crate) mod files;
 use files::{classpath, inherit, install_dex, IconBuffer};
 pub trait Post {
     fn post(&self, request: Value) -> LocalFuture<'_, Result<(), String>>;

@@ -37,9 +37,21 @@ CREATE TABLE IF NOT EXISTS icon_names(name TEXT PRIMARY KEY, sha TEXT NOT NULL);
 `
 
 type Store struct {
-	db    *sql.DB
-	Epoch string
+	db     *sql.DB
+	Epoch  string
+	fcmKey []byte // AES-256 key for FCM credential encryption; nil disables FCM
 }
+
+// SetFCMKey installs the master key used to encrypt device MCS credentials.
+// A nil or wrong-length key leaves the FCM feature disabled.
+func (s *Store) SetFCMKey(key []byte) {
+	if len(key) == 32 {
+		s.fcmKey = key
+	}
+}
+
+// FCMEnabled reports whether a usable FCM master key is configured.
+func (s *Store) FCMEnabled() bool { return len(s.fcmKey) == 32 }
 
 func uuid() string {
 	var b [16]byte
@@ -236,12 +248,17 @@ func (res *Receipt) enqueueDevice(ctx context.Context, tx *sql.Tx, device string
 			}
 		}
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO queue(device,seq,ts,expires,pkg,collapse_id,message,token_id) VALUES(?,?,?,?,?,?,?,?)", device, seq, ts, expires, m.To, m.CollapseID, data, tokenID)
+	op := m.Op
+	if op == "" {
+		op = "post"
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO queue(device,seq,ts,expires,pkg,collapse_id,message,token_id,op) VALUES(?,?,?,?,?,?,?,?,?)", device, seq, ts, expires, m.To, m.CollapseID, data, tokenID, op)
 	if err != nil {
 		return err
 	}
-	old, err := drop(ctx, tx, "queue_limit", `DELETE FROM queue WHERE device=? AND seq IN
-		(SELECT seq FROM queue WHERE device=? ORDER BY seq DESC LIMIT -1 OFFSET ?)`, device, device, limit)
+	// Push/cancel keep their own quota; FCM rows are trimmed separately.
+	old, err := drop(ctx, tx, "queue_limit", `DELETE FROM queue WHERE device=? AND op<>'fcm' AND seq IN
+		(SELECT seq FROM queue WHERE device=? AND op<>'fcm' ORDER BY seq DESC LIMIT -1 OFFSET ?)`, device, device, limit)
 	if err != nil {
 		return err
 	}
@@ -255,7 +272,7 @@ func (s *Store) Next(ctx context.Context, device string, after, now int64) (prot
 	for {
 		d := protocol.Delivery{Type: "msg"}
 		var expires int64
-		err := s.db.QueryRowContext(ctx, "SELECT seq,ts,message,expires FROM queue WHERE device=? AND seq>? ORDER BY seq LIMIT 1", device, after).Scan(&d.Seq, &d.TS, &d.Message, &expires)
+		err := s.db.QueryRowContext(ctx, "SELECT seq,ts,message,expires,op FROM queue WHERE device=? AND seq>? ORDER BY seq LIMIT 1", device, after).Scan(&d.Seq, &d.TS, &d.Message, &expires, &d.Op)
 		if err != nil || expires > now {
 			return d, dropped, err
 		}

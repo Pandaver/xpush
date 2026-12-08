@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,6 +37,7 @@ type session struct {
 	cancel        context.CancelCauseFunc
 	start         time.Time
 	wake          chan struct{}
+	fcmCapable    bool // set once in activate, read by the delivery goroutine
 	activityMu    sync.Mutex
 	lastActivity  time.Time
 	lastHeartbeat time.Time // Owned by the reader.
@@ -151,6 +153,7 @@ func (s *Server) activate(sl *slot, ss *session, hello protocol.Request) error {
 		sl.active.cancel(errReplaced)
 	}
 	sl.active, sl.latestID = ss, ss.id
+	ss.fcmCapable = slices.Contains(hello.Caps, "fcm")
 	if client := parseClient(hello.Client); client != nil {
 		client.SeenAt = time.Now().UnixMilli()
 		if err := s.db.ReportClient(ss.ctx, ss.device, *client); err != nil {
@@ -237,7 +240,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request, hash string) 
 	if err = s.activate(sl, ss, hello); err != nil {
 		return
 	}
-	if err = ss.write(protocol.Response{Type: "hello_ok", Epoch: s.db.Epoch}); err != nil {
+	if err = ss.write(protocol.Response{Type: "hello_ok", Epoch: s.db.Epoch, Caps: s.serverCaps()}); err != nil {
 		return
 	}
 	writer.Go(func() { ss.cancel(s.deliver(ss)) })
@@ -272,6 +275,13 @@ func (s *Server) deliver(ss *session) error {
 		}
 		if err != nil {
 			return errStorage
+		}
+		// A client that did not negotiate the fcm capability cannot act on
+		// relayed messages; skip past them so their seq is not interleaved
+		// with notifications this client must still receive.
+		if msg.Op == "fcm" && !ss.fcmCapable {
+			after = msg.Seq
+			continue
 		}
 		written, err := s.writeDelivery(ss, msg)
 		if err != nil {
@@ -342,6 +352,18 @@ func (s *Server) handle(sl *slot, ss *session, req protocol.Request, idle time.D
 			return errStorage
 		}
 		return ss.write(out)
+	case "fcm_creds":
+		sl.mu.Lock()
+		active := sl.active != nil && sl.active.id == ss.id
+		sl.mu.Unlock()
+		if !active {
+			return errReplaced
+		}
+		return s.handleFCMCreds(ss, req.AndroidID, req.SecurityToken)
+	case "fcm_disable":
+		return s.handleFCMDisable(ss)
+	case "fcm_status":
+		return s.handleFCMStatus(ss)
 	default:
 		return protocol.ErrFrame
 	}

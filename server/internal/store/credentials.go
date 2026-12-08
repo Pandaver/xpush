@@ -339,7 +339,22 @@ func (s *Store) RevokeDevice(ctx context.Context, id string, now int64) ([]Drop,
 		}
 		var err error
 		dropped, err = drop(ctx, tx, "revoked", "DELETE FROM queue WHERE device=?", id)
-		return err
+		if err != nil {
+			return err
+		}
+		// Tear down any FCM takeover state so the server stops consuming this
+		// device's Google push once its XPush credential is revoked.
+		for _, q := range []string{
+			"DELETE FROM fcm_devices WHERE device=?",
+			"DELETE FROM fcm_persistent_ids WHERE device=?",
+			"DELETE FROM fcm_allow WHERE device=?",
+			"DELETE FROM fcm_stats WHERE device=?",
+		} {
+			if _, err := tx.ExecContext(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return dropped, err
 }

@@ -23,10 +23,10 @@ func (s *Store) migrate() error {
 		if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version > 6 {
+		if version > 7 {
 			return fmt.Errorf("unsupported database version %d", version)
 		}
-		if version == 6 {
+		if version == 7 {
 			return nil
 		}
 		if _, err := tx.Exec(schema); err != nil {
@@ -36,14 +36,14 @@ func (s *Store) migrate() error {
 		for _, step := range []struct {
 			version int
 			apply   func(*sql.Tx) error
-		}{{2, migrateCredentials}, {3, migrateAdminSecurity}, {4, migrateRecall}, {5, migrateClientInfo}, {6, migrateTokenSecrets}} {
+		}{{2, migrateCredentials}, {3, migrateAdminSecurity}, {4, migrateRecall}, {5, migrateClientInfo}, {6, migrateTokenSecrets}, {7, migrateFCM}} {
 			if version < step.version {
 				if err := step.apply(tx); err != nil {
 					return err
 				}
 			}
 		}
-		_, err := tx.Exec("PRAGMA user_version=6")
+		_, err := tx.Exec("PRAGMA user_version=7")
 		return err
 	})
 }
@@ -126,4 +126,30 @@ func migrateClientInfo(tx *sql.Tx) error {
 // Older rows stay hash-only until the config that created them is imported again.
 func migrateTokenSecrets(tx *sql.Tx) error {
 	return addColumns(tx, []struct{ table, name, kind string }{{"api_tokens", "secret", "TEXT"}})
+}
+
+// Version 7: FCM takeover. Per-device MCS credentials (encrypted), the relay
+// allow/block list, received-message dedup, and hourly delivery stats. The
+// queue gains an `op` column so FCM rows keep a separate quota from push/cancel.
+func migrateFCM(tx *sql.Tx) error {
+	if err := addColumns(tx, []struct{ table, name, kind string }{
+		{"queue", "op", "TEXT NOT NULL DEFAULT 'post'"},
+	}); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`
+CREATE TABLE fcm_devices(device TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
+ android_id TEXT NOT NULL DEFAULT '', token_cipher BLOB, token_nonce BLOB,
+ key_fp TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0,
+ last_checkin INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE fcm_allow(device TEXT NOT NULL, pkg TEXT NOT NULL, allowed INTEGER NOT NULL DEFAULT 1,
+ all_priorities INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(device,pkg));
+CREATE TABLE fcm_stats(device TEXT NOT NULL, pkg TEXT NOT NULL, bucket INTEGER NOT NULL,
+ recv INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0,
+ failed INTEGER NOT NULL DEFAULT 0, filtered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(device,pkg,bucket));
+CREATE INDEX fcm_stats_bucket ON fcm_stats(bucket);
+CREATE TABLE fcm_persistent_ids(device TEXT NOT NULL, persistent_id TEXT NOT NULL,
+ received_at INTEGER NOT NULL, PRIMARY KEY(device,persistent_id));
+CREATE INDEX fcm_pid_time ON fcm_persistent_ids(device,received_at);`)
+	return err
 }

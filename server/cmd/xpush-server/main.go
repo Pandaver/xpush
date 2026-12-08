@@ -161,6 +161,7 @@ func run(ctx context.Context, log *slog.Logger, path string) error {
 		ErrorLog:    slog.NewLogLogger(log.Handler(), slog.LevelError),
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	app.Cleanup(ctx)
+	app.StartFCM(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

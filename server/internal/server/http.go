@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"xpush/server/internal/config"
+	"xpush/server/internal/fcm"
 	"xpush/server/internal/protocol"
 	"xpush/server/internal/store"
 )
@@ -69,6 +70,7 @@ type Server struct {
 	rootPool    func() (*x509.CertPool, error)
 	accessCache accessCache
 	updates     updateChecker
+	fcm         *fcm.Manager
 }
 
 func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
@@ -104,6 +106,8 @@ func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 		c.Mode = config.ModeDirect
 	}
 	s.cfg = c
+	db.SetFCMKey(c.FCMKey)
+	s.fcm = fcm.NewManager(db, fcm.Config{ClientID: "android-31", NetworkType: 1}, log, s.wakeDevice)
 	if err := s.reload(); err != nil {
 		return nil, err
 	}
@@ -611,4 +615,5 @@ func (s *Server) Cleanup(ctx context.Context) {
 		return
 	}
 	s.logDrops(expired)
+	s.fcmCleanup(ctx)
 }

@@ -5,7 +5,11 @@ use std::io;
 #[serde(tag = "t")]
 pub enum Incoming {
     #[serde(rename = "hello_ok")]
-    Hello { epoch: String },
+    Hello {
+        epoch: String,
+        #[serde(default)]
+        caps: Vec<String>,
+    },
     #[serde(rename = "msg")]
     Message { seq: u64, ts: i64, m: Value },
     #[serde(rename = "P")]
@@ -16,6 +20,15 @@ pub enum Incoming {
         png: Option<String>,
         err: Option<String>,
     },
+    #[serde(rename = "fcm_status_res")]
+    FcmStatusRes {
+        #[serde(flatten)]
+        status: Value,
+    },
+    // Forward compatibility: an unrecognized frame type must not drop the
+    // connection.
+    #[serde(other)]
+    Unknown,
 }
 #[derive(Debug, Serialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -25,6 +38,7 @@ pub enum Outgoing<'a> {
         epoch: &'a str,
         ack: u64,
         client: Value,
+        caps: &'a [&'a str],
     },
     Ack {
         seq: u64,
@@ -36,6 +50,15 @@ pub enum Outgoing<'a> {
     Icon {
         sha: &'a str,
     },
+    #[serde(rename = "fcm_creds")]
+    FcmCreds {
+        android_id: &'a str,
+        security_token: &'a str,
+    },
+    #[serde(rename = "fcm_disable")]
+    FcmDisable,
+    #[serde(rename = "fcm_status")]
+    FcmStatus,
 }
 pub fn parse(text: &str) -> io::Result<Incoming> {
     serde_json::from_str(text)

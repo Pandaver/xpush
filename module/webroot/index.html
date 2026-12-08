@@ -324,6 +324,14 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
     <label class="field"><span>服务器公钥指纹 <em>选填</em></span><input class="input" id="cPin" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="sha256//…"><div class="hint">自签证书时填写，留空表示按公共证书校验。</div></label>
     <label class="field"><span>设备令牌</span><div class="pw"><input class="input" id="cToken" type="password" autocapitalize="off" autocomplete="off" spellcheck="false"><button type="button" id="cEye" aria-label="显示令牌"></button></div><div class="hint">只保存在本机 /data/adb/xpush/config.toml</div></label>
   </article>
+  <article class="card" id="fcmCard" hidden>
+    <div class="card-h"><h2>FCM 接管</h2><span class="pill" id="fcmPill"><i class="dot"></i><span id="fcmPillT">—</span></span></div>
+    <div class="banner" id="fcmErr" hidden></div>
+    <p class="note" id="fcmState" style="margin-top:0">—</p>
+    <div class="warnbox">开启后，服务器会持有本机的 Google 设备凭据，并能看到被中转应用的推送明文。仅在你信任该服务器时开启。</div>
+    <button class="btn primary" id="fcmToggle" type="button">开启 FCM 接管</button>
+    <button class="btn small ghost" id="fcmRefresh" type="button" style="margin-top:10px" hidden>刷新凭据</button>
+  </article>
   <article class="card">
     <div class="card-h"><h2>允许的应用</h2><button class="btn small ghost" id="cAdd" type="button"></button></div>
     <ul class="list" id="cAllow"></ul>
@@ -690,6 +698,7 @@ function onTab(name) {
   tab = name;
   if (tab === 'send') initSend();
   if (tab === 'config' && !cfgLoaded) loadConfig();
+  if (tab === 'config') fcmLoad();
   if (tab === 'logs') loadLog();
   schedule();
 }
@@ -945,6 +954,50 @@ async function loadLog() {
   finally { btn.classList.remove('spin'); renderLog(); }
 }
 function segBind(id, set) { for (const b of $(id).children) b.onclick = () => { for (const x of $(id).children) x.setAttribute('aria-pressed', x === b); set(b.dataset.v); }; }
+
+/* ---------- FCM takeover ---------- */
+let fcmData = null, fcmBusy = false;
+async function fcmLoad() {
+  try { const r = JSON.parse(await exec(BIN + ' fcm_status', 10000)); fcmData = (r && r.fcm) || null; }
+  catch { fcmData = null; }
+  renderFcm();
+}
+function renderFcm() {
+  const card = $('fcmCard'), f = fcmData;
+  if (!f || f.available === false) { card.hidden = true; return; }
+  card.hidden = false;
+  const map = {connected: ['已连接', 'var(--green)'], connecting: ['连接中', 'var(--amber)'], auth_failed: ['凭据失效', 'var(--red)'], error: ['连接出错', 'var(--red)'], stopped: ['已停止', 'var(--text-2)'], server_unsupported: ['服务器未启用', 'var(--red)'], unknown: ['等待', 'var(--text-2)']};
+  const [stxt, col] = map[f.mcs] || [f.mcs || '—', 'var(--text-2)'];
+  $('fcmPill').style.color = f.enabled ? col : 'var(--text-2)';
+  $('fcmPillT').textContent = f.enabled ? stxt : '未开启';
+  const bits = [];
+  if (f.enabled) {
+    if (f.android_last4) bits.push('设备 …' + f.android_last4);
+    if (f.last_checkin) bits.push('签到 ' + ago(f.last_checkin / 1000));
+    bits.push('连接：' + stxt);
+    if (f.last_error && (f.mcs === 'error' || f.mcs === 'auth_failed')) bits.push(f.last_error);
+  } else bits.push('开启后本机不再依赖国内直连 FCM，推送由服务器接收后转发到此设备。');
+  $('fcmState').textContent = bits.join(' · ');
+  $('fcmToggle').textContent = f.enabled ? '关闭 FCM 接管' : '开启 FCM 接管';
+  $('fcmRefresh').hidden = !f.enabled;
+}
+async function fcmAction(cmd, note) {
+  if (fcmBusy) return;
+  fcmBusy = true; $('fcmErr').hidden = true; $('fcmToggle').disabled = true;
+  try {
+    const r = JSON.parse(await exec(BIN + ' ' + cmd, 30000));
+    if (r.ok === false) throw new Error(r.err || '失败');
+    toast(note);
+    await new Promise(res => setTimeout(res, 1500));
+    await fcmLoad();
+  } catch (e) { $('fcmErr').textContent = '操作失败：' + e.message; $('fcmErr').hidden = false; }
+  finally { fcmBusy = false; $('fcmToggle').disabled = false; }
+}
+$('fcmToggle').onclick = async () => {
+  if (fcmData && fcmData.enabled) { fcmAction('fcm_disable', '已关闭'); return; }
+  if (await confirmBox('开启 FCM 接管？', '服务器将持有本机的 Google 设备凭据，并能看到被中转应用的推送明文。仅在你信任该服务器时开启。', '开启')) fcmAction('fcm_enable', '已开启，正在连接');
+};
+$('fcmRefresh').onclick = () => fcmAction('fcm_refresh', '已重新上报凭据');
 segBind('logSrc', v => { logFile = v; loadLog(); });
 segBind('logLvl', v => { logLvl = v; renderLog(); });
 $('logRefresh').onclick = loadLog;

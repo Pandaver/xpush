@@ -3,8 +3,10 @@ mod conn;
 mod control;
 mod delivery;
 mod diagnostics;
+mod fcm;
 mod heartbeat;
 mod icons;
+mod injector;
 mod log;
 mod netmon;
 mod notifier;
@@ -102,11 +104,13 @@ async fn run(
         icons: icons::Icons::open(dir.join("icons"))?,
         allow: config.allow_packages.clone(),
         post,
+        inject: injector::Injector::new(&config.module_dir, locks.clone(), log.clone())?,
         clock: alarm.clone(),
         locks: locks.clone(),
         log: log.clone(),
         link: Default::default(),
     });
+    let bridge = fcm::Bridge::new();
     let engine = conn::Engine {
         config,
         clock: alarm.clone(),
@@ -118,11 +122,12 @@ async fn run(
         store,
         stats: stats.clone(),
         log: log.clone(),
+        bridge: bridge.clone(),
     };
     let services = async {
         tokio::select! {
             r=alarm.drive()=>r,r=engine.run()=>r,r=netmon::listen(routes,events)=>r,
-            r=control::serve(listener,stats.clone(),delivery)=>r
+            r=control::serve(listener,stats.clone(),delivery,bridge.clone())=>r
         }
     };
     let services = monitor.drive(&locks, services);
@@ -144,6 +149,14 @@ fn entry() -> io::Result<bool> {
         [cmd] if cmd == "run" => "/data/adb/xpush/config.toml",
         [cmd, opt, path] if cmd == "run" && opt == "--config" => path,
         [cmd] if cmd == "status" => return control::client("status"),
+        [cmd]
+            if matches!(
+                cmd.as_str(),
+                "fcm_status" | "fcm_enable" | "fcm_disable" | "fcm_refresh"
+            ) =>
+        {
+            return control::client(cmd)
+        }
         [cmd, m] if cmd == "notify" => {
             let value: serde_json::Value = serde_json::from_str(m)?;
             return control::client(&format!("notify {value}"));

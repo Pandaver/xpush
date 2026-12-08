@@ -33,13 +33,13 @@ func TestMigrateExistingDatabase(t *testing.T) {
 		t.Fatal("epoch lost")
 	}
 	var version, n int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatal(version, err)
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM history JOIN queue USING(device,seq) WHERE history.pkg IS NULL AND history.token_id IS NULL AND queue.token_id IS NULL").Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
-	if _, err = s.db.Exec("PRAGMA user_version=7"); err != nil {
+	if _, err = s.db.Exec("PRAGMA user_version=8"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -418,7 +418,7 @@ func TestMigrateVersionFourClients(t *testing.T) {
 	}
 	s := openStore(t, path)
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatal(version, err)
 	}
 	devices, err := s.Devices(t.Context(), true, "a", time.Now())

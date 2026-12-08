@@ -29,6 +29,7 @@ pub struct Delivery {
     pub icons: Icons,
     pub allow: Vec<String>,
     pub post: Rc<dyn Post>,
+    pub inject: Rc<dyn crate::injector::Inject>,
     pub clock: Clock,
     pub locks: Rc<Locks>,
     pub log: Log,
@@ -72,12 +73,19 @@ impl Delivery {
         let Some(to) = m["to"].as_str().filter(|s| !s.is_empty()) else {
             return Some("bad_request".into());
         };
+        let op = m.get("op").and_then(Value::as_str).unwrap_or("post");
+        if !matches!(op, "post" | "cancel" | "fcm") {
+            return Some("bad_request".into());
+        }
+        // Relayed FCM goes to the root injector, not the per-app notifier, and
+        // is not subject to the local allow_packages filter (the server already
+        // applied the device's FCM allow list).
+        if op == "fcm" {
+            drop(guard);
+            return self.deliver_fcm(seq, m).await;
+        }
         if !self.allow.is_empty() && !self.allow.iter().any(|p| p == to) {
             return Some("not_allowed".into());
-        }
-        let op = m.get("op").and_then(Value::as_str).unwrap_or("post");
-        if !matches!(op, "post" | "cancel") {
-            return Some("bad_request".into());
         }
         let mut request = json!({"op":op,"seq":seq,"m":m});
         if op == "post" {
@@ -130,6 +138,23 @@ impl Delivery {
                 }
             };
             return outcome;
+        }
+    }
+
+    async fn deliver_fcm(&self, seq: u64, m: &Value) -> Outcome {
+        let request = json!({"op":"fcm","seq":seq,"m":m});
+        match self.inject.inject(request.clone()).await {
+            Ok(()) => None,
+            // "temporary" is a crashed or empty spawn; one short retry bounds
+            // the duplicate risk from a lost reply while covering a transient
+            // failure. FCM gets no long backoff: a stale code/sync is useless.
+            Err(e) if e == "temporary" => match self.inject.inject(request).await {
+                Ok(()) => None,
+                Err(_) => Some("gave_up".into()),
+            },
+            // Deterministic (no_receiver/no_package/bad_request/inject_failed):
+            // ack so it never blocks later notifications.
+            Err(e) => Some(e),
         }
     }
 }

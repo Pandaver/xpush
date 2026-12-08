@@ -307,7 +307,12 @@ async fn read(ws: &mut Ws) -> io::Result<Message> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "WS EOF"))?
         .map_err(io::Error::other)
 }
-async fn hello(ws: &mut Ws, store: &Store, stats: &Stats) -> io::Result<String> {
+async fn hello(
+    ws: &mut Ws,
+    store: &Store,
+    stats: &Stats,
+    bridge: &crate::fcm::Bridge,
+) -> io::Result<String> {
     let (epoch, ack) = {
         let s = store.saved.borrow();
         (s.epoch.clone(), s.ack)
@@ -323,11 +328,13 @@ async fn hello(ws: &mut Ws, store: &Store, stats: &Stats) -> io::Result<String> 
             epoch: &epoch,
             ack,
             client,
+            caps: &["fcm"],
         },
     )
     .await?;
     if let Message::Text(t) = read(ws).await? {
-        if let Incoming::Hello { epoch } = protocol::parse(&t)? {
+        if let Incoming::Hello { epoch, caps } = protocol::parse(&t)? {
+            bridge.set_server_fcm(caps.iter().any(|c| c == "fcm"));
             if !epoch.is_empty() {
                 return Ok(epoch);
             }
@@ -348,6 +355,7 @@ pub struct Engine {
     pub store: Rc<Store>,
     pub stats: Stats,
     pub log: Log,
+    pub bridge: Rc<crate::fcm::Bridge>,
 }
 async fn net_event(rx: &mut broadcast::Receiver<Event>) -> Event {
     match rx.recv().await {
@@ -515,7 +523,7 @@ impl Engine {
             let (mut ws, addr, peer) = short(20, transport).await?;
             let _awake = self.locks.guard();
             // A path works once the server says hello, not when some endpoint accepts a socket.
-            let epoch = short(10, hello(&mut ws, &self.store, &self.stats)).await?;
+            let epoch = short(10, hello(&mut ws, &self.store, &self.stats, &self.bridge)).await?;
             Ok((ws, addr, peer, path, epoch))
         };
         // Marking even without a VPN routes this connection past one that starts later.
@@ -618,6 +626,7 @@ impl Engine {
                 Probe(io::Result<Option<NetworkInfo>>),
                 Follow,
                 Settled,
+                Fcm,
             }
             // A due move waits for the outstanding ping, so its outcome stays with this network.
             let follow_due = follow
@@ -635,6 +644,7 @@ impl Engine {
                 result = optional(probe.as_mut()) => Ready::Probe(result),
                 _ = optional(follow_due.map(tokio::time::sleep_until)) => Ready::Follow,
                 event = net_event(&mut self.events) => Ready::Network(event),
+                _ = self.bridge.notify.notified() => Ready::Fcm,
                 // After network events, so an edge already received is counted first.
                 _ = optional(unsettled.as_ref().and_then(|u| u.due.as_ref()).map(|(at, _)| tokio::time::sleep_until(*at))) => Ready::Settled,
                 _ = optional(hb.deadline(self.clock.now()).map(|due| self.clock.until(due))) => Ready::Alarm,
@@ -713,7 +723,10 @@ impl Engine {
                                 if hb.pong(now) {
                                     pong.take();
                                     if let Some(u) = unsettled.as_mut() {
-                                        u.due = Some((Instant::now() + EDGE_SETTLE, self.locks.guard()));
+                                        u.due = Some((
+                                            Instant::now() + EDGE_SETTLE,
+                                            self.locks.guard(),
+                                        ));
                                     }
                                     self.sync(hb).map_err(Disconnect::State)?;
                                 } else if hb.pending.is_some() {
@@ -734,12 +747,50 @@ impl Engine {
                             Incoming::Hello { .. } => {
                                 return Err(io::Error::other("duplicate hello_ok").into())
                             }
+                            Incoming::FcmStatusRes { status } => {
+                                self.bridge.set_status(status);
+                            }
+                            // An unrecognized frame type is never fatal.
+                            Incoming::Unknown => {}
                         },
                         Message::Close(_) => return Err(io::Error::other("WS closed").into()),
                         _ => return Err(io::Error::other("expected text frame").into()),
                     }
                 }
                 Ready::Alarm => {}
+                Ready::Fcm => {
+                    let (pending, want_status) = self.bridge.take();
+                    // Only speak the FCM protocol to a server that advertised
+                    // it; an older server would drop the connection on an
+                    // unknown frame, causing a reconnect loop.
+                    if !self.bridge.server_fcm() {
+                        if pending.is_some() || want_status {
+                            self.bridge
+                                .set_status(serde_json::json!({"mcs":"server_unsupported"}));
+                        }
+                    } else {
+                        if let Some(p) = pending {
+                            match p {
+                                crate::fcm::Pending::Enable(c) => {
+                                    send(
+                                        &mut ws,
+                                        Outgoing::FcmCreds {
+                                            android_id: &c.android_id,
+                                            security_token: &c.security_token,
+                                        },
+                                    )
+                                    .await?;
+                                }
+                                crate::fcm::Pending::Disable => {
+                                    send(&mut ws, Outgoing::FcmDisable).await?;
+                                }
+                            }
+                        }
+                        if want_status {
+                            send(&mut ws, Outgoing::FcmStatus).await?;
+                        }
+                    }
+                }
                 // Confirm the default network before moving.
                 Ready::Follow => probe = Some(self.probe(peer, path)),
                 Ready::Probe(_) if std::mem::take(&mut again) => {

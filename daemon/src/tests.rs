@@ -206,12 +206,26 @@ impl notifier::Post for FakePost {
         })
     }
 }
+#[derive(Default)]
+struct FakeInject {
+    calls: RefCell<Vec<Value>>,
+    results: RefCell<VecDeque<Result<(), String>>>,
+}
+impl injector::Inject for FakeInject {
+    fn inject(&self, r: Value) -> LocalFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.calls.borrow_mut().push(r);
+            self.results.borrow_mut().pop_front().unwrap_or(Ok(()))
+        })
+    }
+}
 fn delivery(dir: &Path, clock: Rc<Manual>, post: Rc<FakePost>) -> Rc<delivery::Delivery> {
     let log = log::Log::new(dir, "debug").unwrap();
     Rc::new(delivery::Delivery {
         icons: icons::Icons::open(dir.join("icons")).unwrap(),
         allow: vec!["test.app".into()],
         post,
+        inject: Rc::new(FakeInject::default()),
         clock,
         locks: wakelock::Locks::new(Rc::new(FakePower::default()), log.clone()),
         log,
@@ -304,12 +318,13 @@ async fn replay_scenario() {
         store: st.clone(),
         stats: stats.clone(),
         log: delivery.log.clone(),
+        bridge: fcm::Bridge::new(),
     };
     let task = tokio::task::spawn_local(engine.run());
     let mut peer = accept(&server, &token).await;
     assert_eq!(
         recv(&mut peer).await,
-        json!({"t":"hello","v":1,"epoch":"old","ack":99,"client":client})
+        json!({"t":"hello","v":1,"epoch":"old","ack":99,"client":client,"caps":["fcm"]})
     );
     send(&mut peer, json!({"t":"hello_ok","epoch":"new"})).await;
     observed(|| stats.borrow().connected).await;
@@ -399,7 +414,7 @@ async fn replay_scenario() {
     let mut peer = accept(&server, &token).await;
     assert_eq!(
         recv(&mut peer).await,
-        json!({"t":"hello","v":1,"epoch":"new","ack":4,"client":client})
+        json!({"t":"hello","v":1,"epoch":"new","ack":4,"client":client,"caps":["fcm"]})
     );
     send(&mut peer, json!({"t":"hello_ok","epoch":"new"})).await;
     send(&mut peer, message(4, m)).await;
@@ -512,6 +527,7 @@ async fn switch_scenario() {
         store: Rc::new(state::Store::open(&dir.0, 0).unwrap()),
         stats: stats.clone(),
         log: delivery.log.clone(),
+        bridge: fcm::Bridge::new(),
     };
     let task = tokio::task::spawn_local(engine.run());
     let mut first = accept(&server, &token).await;
@@ -601,6 +617,7 @@ async fn radio_on_scenario() {
         store: Rc::new(state::Store::open(&dir.0, 0).unwrap()),
         stats: stats.clone(),
         log: delivery.log.clone(),
+        bridge: fcm::Bridge::new(),
     };
     stats.borrow_mut().uevent_active = true;
     let task = tokio::task::spawn_local(engine.run());
@@ -714,6 +731,7 @@ async fn vpn_scenario() {
         store: Rc::new(state::Store::open(&dir.0, 0).unwrap()),
         stats: stats.clone(),
         log: delivery.log.clone(),
+        bridge: fcm::Bridge::new(),
     };
     let task = tokio::task::spawn_local(engine.run());
     let connected = |n: u64| {
@@ -812,7 +830,7 @@ fn protocol_shapes_and_invalid_frames() {
         })
     ));
     assert!(parse(r#"{"t":"msg","seq":-1,"ts":0,"m":{}}"#).is_err());
-    assert!(parse(r#"{"t":"unknown"}"#).is_err());
+    assert!(matches!(parse(r#"{"t":"unknown"}"#), Ok(Incoming::Unknown)));
 }
 #[test]
 fn icon_lru_count_bytes_digest_and_filename() {

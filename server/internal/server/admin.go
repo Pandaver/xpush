@@ -99,7 +99,7 @@ func matchAdmin(path string) adminRoute {
 		switch route.endpoint {
 		case "login", "logout", "send", "cancel", "setup", "password", "login-options", "totp", "passkeys":
 			route.methods = "POST"
-		case "session", "overview", "history", "icons", "module", "server", "security", "update":
+		case "session", "overview", "history", "icons", "module", "server", "security", "update", "fcm":
 			route.methods = "GET"
 		case "devices", "tokens":
 			route.methods = "GET, POST"
@@ -133,6 +133,16 @@ func matchAdmin(path string) adminRoute {
 		route.endpoint = "passkey"
 		route.tokenID = int64(id)
 		route.methods = "PATCH, DELETE"
+	case "fcm":
+		switch {
+		case len(parts) == 2:
+			route.methods = "GET, DELETE"
+		case len(parts) == 3 && slices.Contains([]string{"reconnect", "enable", "disable", "allow"}, parts[2]):
+			route.methods = "POST"
+			route.endpoint = "fcm/" + parts[2]
+		default:
+			return adminRoute{}
+		}
 	case "icons":
 		route.endpoint = "icon"
 		route.methods = "GET, PUT, DELETE"
@@ -216,7 +226,7 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.Method == "GET" || r.Method == "DELETE" || slices.Contains([]string{"logout", "login-options", "totp/secret", "tokens/revoke", "devices/reset", "devices/revoke"}, rt.endpoint) {
+	if r.Method == "GET" || r.Method == "DELETE" || slices.Contains([]string{"logout", "login-options", "totp/secret", "tokens/revoke", "devices/reset", "devices/revoke", "fcm/reconnect", "fcm/enable", "fcm/disable"}, rt.endpoint) {
 		var b [1]byte
 		if n, err := io.ReadFull(r.Body, b[:]); n != 0 || err != io.EOF {
 			fail(w, 400, "invalid_input")
@@ -264,6 +274,8 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		s.adminDevices(w, r, rt)
 	case "icons", "icon":
 		s.adminIcons(w, r, rt)
+	case "fcm", "fcm/reconnect", "fcm/enable", "fcm/disable", "fcm/allow":
+		s.adminFCM(w, r, rt)
 	}
 }
 

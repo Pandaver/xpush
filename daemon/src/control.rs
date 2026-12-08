@@ -69,6 +69,7 @@ async fn handle(
     stats: Stats,
     delivery: Rc<Delivery>,
     serial: Rc<Cell<u64>>,
+    bridge: Rc<crate::fcm::Bridge>,
 ) -> io::Result<()> {
     let mut conn = BufReader::new(stream);
     let mut line = String::new();
@@ -106,6 +107,22 @@ async fn handle(
             }
             Err(_) => json!({"ok":false,"err":"bad_request"}),
         }
+    } else if cmd == "fcm_status" {
+        bridge.request_status();
+        json!({"ok":true,"fcm":bridge.status()})
+    } else if cmd == "fcm_enable" || cmd == "fcm_refresh" {
+        // Read GMS credentials as root and queue them for upload. The token
+        // never leaves this process except over the authenticated WS.
+        match crate::fcm::read_creds().await {
+            Ok(creds) => {
+                bridge.request(crate::fcm::Pending::Enable(creds));
+                json!({"ok":true})
+            }
+            Err(_) => json!({"ok":false,"err":"read_creds"}),
+        }
+    } else if cmd == "fcm_disable" {
+        bridge.request(crate::fcm::Pending::Disable);
+        json!({"ok":true})
     } else {
         json!({"ok":false,"err":"bad_request"})
     };
@@ -114,7 +131,12 @@ async fn handle(
     let _guard = delivery.locks.guard();
     short(5, conn.get_mut().write_all(&bytes)).await
 }
-pub async fn serve(listener: UnixListener, stats: Stats, delivery: Rc<Delivery>) -> io::Result<()> {
+pub async fn serve(
+    listener: UnixListener,
+    stats: Stats,
+    delivery: Rc<Delivery>,
+    bridge: Rc<crate::fcm::Bridge>,
+) -> io::Result<()> {
     let serial = Rc::new(Cell::new(wall() * 1000));
     let slots = std::sync::Arc::new(Semaphore::new(16));
     loop {
@@ -125,10 +147,15 @@ pub async fn serve(listener: UnixListener, stats: Stats, delivery: Rc<Delivery>)
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
         };
-        let (stats, delivery, serial) = (stats.clone(), delivery.clone(), serial.clone());
+        let (stats, delivery, serial, bridge) = (
+            stats.clone(),
+            delivery.clone(),
+            serial.clone(),
+            bridge.clone(),
+        );
         tokio::task::spawn_local(async move {
             let _slot = slot;
-            let _ = handle(stream, stats, delivery, serial).await;
+            let _ = handle(stream, stats, delivery, serial, bridge).await;
         });
     }
 }

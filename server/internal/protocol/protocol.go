@@ -22,6 +22,16 @@ type Message struct {
 	UserID       int    `json:"user_id"`
 	IconSHA      string `json:"icon_sha,omitempty"`
 	SmallIconSHA string `json:"small_icon_sha,omitempty"`
+
+	// FCM relay fields (op=="fcm"). The daemon re-injects these as a
+	// com.google.android.c2dm.intent.RECEIVE broadcast to the target app.
+	Data      map[string]string `json:"data,omitempty"`
+	From      string            `json:"from,omitempty"`
+	MessageID string            `json:"message_id,omitempty"`
+	SentTime  int64             `json:"sent_time,omitempty"`
+	TTL       int32             `json:"ttl,omitempty"`
+	Priority  string            `json:"priority,omitempty"`
+	RawData   string            `json:"raw_data_b64,omitempty"`
 }
 
 type Delivery struct {
@@ -29,6 +39,7 @@ type Delivery struct {
 	Seq     int64           `json:"seq"`
 	TS      int64           `json:"ts"`
 	Message json.RawMessage `json:"m"`
+	Op      string          `json:"-"` // queue op; not sent on the wire
 }
 
 type Request struct {
@@ -40,14 +51,19 @@ type Request struct {
 	Seq     *int64          `json:"seq,omitempty"`
 	Error   string          `json:"err,omitempty"`
 	SHA     string          `json:"sha,omitempty"`
+	Caps    []string        `json:"caps,omitempty"` // client capabilities in hello
+	// FCM credential upload (t=="fcm_creds").
+	AndroidID     string `json:"android_id,omitempty"`
+	SecurityToken string `json:"security_token,omitempty"`
 }
 
 type Response struct {
-	Type  string `json:"t"`
-	Epoch string `json:"epoch,omitempty"`
-	SHA   string `json:"sha,omitempty"`
-	PNG   []byte `json:"png,omitempty"`
-	Error string `json:"err,omitempty"`
+	Type  string   `json:"t"`
+	Epoch string   `json:"epoch,omitempty"`
+	SHA   string   `json:"sha,omitempty"`
+	PNG   []byte   `json:"png,omitempty"`
+	Error string   `json:"err,omitempty"`
+	Caps  []string `json:"caps,omitempty"` // server capabilities in hello_ok
 }
 
 var ErrFrame = errors.New("invalid frame")

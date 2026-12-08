@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func TestRecallBroadcast(t *testing.T) {
 		d, _, err := s.Next(ctx, dev, sent.Seqs[dev], ts)
 		var cmd protocol.Message
 		if err != nil || json.Unmarshal(d.Message, &cmd) != nil || d.Seq != sent.Seqs[dev]+1 ||
-			cmd != (protocol.Message{Op: "cancel", To: m.To, Ref: sent.Seqs[dev], UserID: 999}) {
+			!reflect.DeepEqual(cmd, protocol.Message{Op: "cancel", To: m.To, Ref: sent.Seqs[dev], UserID: 999}) {
 			t.Fatal(dev, d, cmd, err)
 		}
 	}
@@ -157,7 +158,7 @@ func TestRecallCollapse(t *testing.T) {
 			}
 			d, _, err := s.Next(ctx, "a", r.Commands.Seqs["a"]-1, at.UnixMilli())
 			var cmd protocol.Message
-			if err != nil || json.Unmarshal(d.Message, &cmd) != nil || cmd != (protocol.Message{Op: "cancel", To: m.To, UserID: 999, CollapseID: "tag"}) {
+			if err != nil || json.Unmarshal(d.Message, &cmd) != nil || !reflect.DeepEqual(cmd, protocol.Message{Op: "cancel", To: m.To, UserID: 999, CollapseID: "tag"}) {
 				t.Fatal(d, cmd, err)
 			}
 		})
@@ -373,7 +374,7 @@ func TestRecallMigrationFromAdminSecurity(t *testing.T) {
 	old.Close()
 	s := openStore(t, path)
 	var version, codes, cols int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatal(version, err)
 	}
 	if err := s.db.QueryRow("SELECT count(*) FROM admin_recovery_codes").Scan(&codes); err != nil || codes != 1 {
