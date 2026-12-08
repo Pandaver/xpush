@@ -199,9 +199,9 @@ func (s *Store) DeleteFCM(ctx context.Context, device string) error {
 // --- allow / block list ---
 
 type FCMAllowEntry struct {
-	Pkg           string
-	Allowed       bool
-	AllPriorities bool
+	Pkg           string `json:"pkg"`
+	Allowed       bool   `json:"allowed"`
+	AllPriorities bool   `json:"all_priorities"`
 }
 
 // FCMAllowed reports whether a package should be relayed and whether non-high
@@ -288,8 +288,11 @@ func (s *Store) FCMCountFiltered(ctx context.Context, device, pkg string, now in
 }
 
 type FCMAppStat struct {
-	Pkg                               string
-	Recv, Delivered, Failed, Filtered int64
+	Pkg       string `json:"pkg"`
+	Recv      int64  `json:"recv"`
+	Delivered int64  `json:"delivered"`
+	Failed    int64  `json:"failed"`
+	Filtered  int64  `json:"filtered"`
 }
 
 // FCMStats returns per-package counters over the last 24 hours.

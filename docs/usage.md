@@ -68,3 +68,12 @@ curl -H "Authorization: Bearer <API_TOKEN>" -H 'Content-Type: application/json' 
 - 更新：在 Compose 目录 `docker compose pull && docker compose up -d`；日志 `docker compose logs -f`。部署与运维见 [服务端说明](../server/README.md)。
 - 使用 nginx 反代时，关键是 `/ws` 的 `proxy_read_timeout 7200s`，见 [nginx 反代](nginx.md)。
 - 管理后台的设备和 API token 修改即时生效。
+
+## FCM 接管
+
+国内常连不上 Google 的推送服务器，很多应用的 FCM 推送收不到或很滞后。开启 FCM 接管后，由 XPush 服务器以手机的身份连上 FCM，把消息转发回手机，再由模块重新注入给目标应用，相当于用服务器稳定的网络替手机收 FCM。
+
+- **服务端开启**：设置环境变量 `XPUSH_FCM_KEY`（32 字节，hex 或 base64；可用 `openssl rand -hex 32` 生成）后重启服务。该密钥用于加密存储各设备的 Google 凭据，请妥善保管、不要更换。没配置时后台「FCM 接管」页会提示未启用。
+- **设备开启**：在手机 root 管理器 → 模块 → XPush → WebUI → 配置里打开「接管 FCM」。模块会把本机的 Google 凭据上报服务器，由服务器建立 FCM 连接，页面上能看到连接状态。
+- **管理**：后台**设备页**的每台设备卡片显示 FCM 接管状态；展开卡片里的「FCM 接管管理」可看连接详情和最近 24 小时按应用的转发量，并重连、停用（保留凭据）、删除（清除凭据和规则）、按应用调规则：默认转发所有非系统应用的消息，只过滤明确标为普通（normal）优先级的；可以“停止转发”把某个应用加入黑名单，或“全部优先级”连普通优先级也转发（更费电）。
+- **注意**：接管需要手机能读取本机 GMS 凭据（已登录 Google 账号、装有 GMS）。只转发应用的消息，系统级（gms、gsf）不转发。被接管的应用必须开着通知权限，注入的推送才会显示。

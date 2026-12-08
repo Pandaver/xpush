@@ -6,7 +6,7 @@
 const $ = id => document.getElementById(id);
 const S = {
   server: null, pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, history: null, tokens: null, devices: null, icons: null,
-  security: null, loginOpts: null, pendingPw: '', codeMode: 'totp',
+  security: null, fcm: null, fcmDetail: {}, loginOpts: null, pendingPw: '', codeMode: 'totp',
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
   update: undefined, updateBusy: false, updateManual: false, updateErr: '', updateAt: 0, updateHidden: '', updateGen: 0,
 };
@@ -335,9 +335,14 @@ async function loadOverview() {
 }
 async function loadTokens() { S.tokens = (await api('GET', 'tokens')).tokens || []; }
 async function loadDevices() {
-  const [list, mod] = await Promise.all([api('GET', 'devices'), api('GET', 'module').catch(e => (e.code === 'no_module' ? null : undefined))]);
+  const [list, mod, fcm] = await Promise.all([
+    api('GET', 'devices'),
+    api('GET', 'module').catch(e => (e.code === 'no_module' ? null : undefined)),
+    api('GET', 'fcm').catch(() => ({ available: false, devices: [] })),
+  ]);
   S.devices = list.devices || [];
   if (mod !== undefined) S.module = mod;
+  S.fcm = fcm;
 }
 async function loadIcons() { S.icons = (await api('GET', 'icons')).icons || []; }
 async function loadSend() { await Promise.all([loadDevices(), loadIcons()]); }
@@ -1824,6 +1829,9 @@ function deviceCard(d) {
   const state = d.revoked_at ? badge('', 'ban', '已作废') : d.online ? badge('ok', 'check', '在线') : badge('warn', 'clock', '离线');
   const conn = d.revoked_at ? `作废于 ${fmtTime(d.revoked_at)}`
     : d.online ? `已连接 ${dur(now - d.connected_since)}` : lastSeen(d) ? `最后在线 ${ago(lastSeen(d))}` : '从未连接';
+  // FCM takeover is a per-device property; surface it here, not on a separate page.
+  const fcmShown = S.fcm?.available && !d.revoked_at;
+  const fcm = fcmShown ? (S.fcm.devices || []).find(x => x.device === d.id) : null;
   return h('section', { class: 'card dev' + (d.revoked_at ? ' dim' : '') },
     h('div', { class: 'dev-head' },
       h('div', { class: 'dev-icon' + (d.online ? ' on' : '') }, icon('devices', 22)),
@@ -1831,6 +1839,7 @@ function deviceCard(d) {
       state),
     h('dl', { class: 'kv' },
       h('dt', {}, '连接'), h('dd', {}, conn),
+      fcmShown ? [h('dt', {}, 'FCM 接管'), h('dd', {}, fcm ? fcmBadge(fcm.mcs) : h('span', { class: 'muted' }, '未开启'))] : null,
       h('dt', {}, '模块版本'), h('dd', {}, moduleVersion(d.client)),
       d.client && [h('dt', {}, '机型'), h('dd', {}, [d.client.brand, d.client.model].filter(Boolean).join(' ') || '未知'),
         h('dt', {}, '系统'), h('dd', {}, systemLabel(d.client))],
@@ -1844,7 +1853,8 @@ function deviceCard(d) {
       btn('改名', { kind: 'sm', icon: 'edit', onClick: () => renameDevice(d) }),
       d.revoked_at ? btn('重新启用', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) })
         : [S.module ? btn('生成安装包', { kind: 'sm', icon: 'download', onClick: () => resetDevice(d) }) : btn('重置令牌', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) }),
-          btn('作废', { kind: 'sm danger', onClick: () => revokeDevice(d) })]));
+          btn('作废', { kind: 'sm danger', onClick: () => revokeDevice(d) })]),
+    fcm ? fcmFold(d) : null);
 }
 function phoneConfig(token, pin) {
   const lines = [`server = "${wsURL()}"`, `token = "${token}"`];
@@ -1972,6 +1982,115 @@ function revokeDevice(d) {
     title: '作废设备', ok: '作废',
     text: ['作废“', strong(d.name || d.id), '”后，手机会立即断开连接', d.pending ? `，队列里 ${d.pending} 条未送达的消息会被删除` : '', '。之后可以用“重新启用”恢复，会生成新令牌。'],
     onOk: async () => { await api('POST', `devices/${encodeURIComponent(d.id)}/revoke`); toast('设备已作废'); reload(loadDevices); },
+  });
+}
+
+/* ---------------- FCM takeover (per-device, on the devices page) ---------------- */
+const FCM_BADGE = {
+  connected: () => badge('ok', 'check', '已连接'),
+  connecting: () => badge('', 'clock', '连接中'),
+  stopped: () => badge('', 'minus', '已停用'),
+  auth_failed: () => badge('warn', 'alert', '凭据失效'),
+  error: () => badge('warn', 'alert', '连接出错'),
+};
+const fcmBadge = s => (FCM_BADGE[s] || (() => badge('', 'info', s || '未知')))();
+function fcmStateText(detail) {
+  return { connected: '已连上 Google 推送（MCS）', connecting: '正在连接…',
+    auth_failed: '凭据已失效，需要设备重新上报', error: '连接出错' }[detail.mcs] || '已停用';
+}
+
+// One device's FCM takeover management, folded into its device card. Opening it
+// lazily loads the connection detail, per-app stats and relay rules.
+function fcmFold(d) {
+  const body = h('div', {});
+  let loaded = false, busy = false;
+  async function refresh() {
+    body.replaceChildren(h('p', { class: 'muted' }, '加载中…'));
+    try {
+      const detail = await api('GET', 'fcm/' + encodeURIComponent(d.id));
+      S.fcmDetail[d.id] = detail; loaded = true;
+      body.replaceChildren(fcmManageBody(d, detail, setAllow));
+    } catch (e) {
+      loaded = false;
+      body.replaceChildren(h('p', { class: 'error-state' }, errText(e), ' ', btn('重试', { kind: 'sm', onClick: refresh })));
+    }
+  }
+  // Lock all buttons for the whole submit→reload cycle so a double click cannot
+  // resubmit stale state or let an older GET overwrite the fresh table.
+  async function setAllow(pkg, allowed, allPriorities) {
+    if (busy) return;
+    busy = true;
+    for (const b of body.querySelectorAll('button')) b.disabled = true;
+    try {
+      await api('POST', 'fcm/' + encodeURIComponent(d.id) + '/allow', { pkg, allowed, all_priorities: allPriorities });
+      toast('规则已更新');
+      await refresh();
+    } catch (e) {
+      toast(errText(e), 'bad');
+      for (const b of body.querySelectorAll('button')) b.disabled = false;
+    } finally { busy = false; }
+  }
+  const fold = h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), 'FCM 接管管理'), body);
+  fold.addEventListener('toggle', () => { if (fold.open && !loaded) refresh(); });
+  return fold;
+}
+
+function fcmManageBody(d, detail, setAllow) {
+  const kids = [h('dl', { class: 'kv' },
+    h('dt', {}, '连接状态'), h('dd', {}, fcmStateText(detail)),
+    h('dt', {}, 'Android ID'), h('dd', { class: 'mono' }, '…' + (detail.android_last4 || '????')),
+    h('dt', {}, '最近连接'), h('dd', {}, detail.last_connect ? ago(detail.last_connect) : '从未'),
+    h('dt', {}, '最近签到'), h('dd', {}, detail.last_checkin ? ago(detail.last_checkin) : '—'))];
+  if (detail.last_error && detail.mcs !== 'connected') kids.push(banner('warn', '最近错误：', h('code', {}, detail.last_error)));
+  kids.push(h('div', { class: 'dev-actions' },
+    btn('重连', { kind: 'sm', icon: 'refresh', onClick: () => fcmAction(d, 'reconnect', '已触发重连') }),
+    btn('停用', { kind: 'sm', icon: 'ban', onClick: () => fcmDisable(d) }),
+    btn('删除', { kind: 'sm danger', icon: 'trash', onClick: () => fcmDelete(d) })));
+  kids.push(fcmRules(detail, setAllow));
+  return h('div', { class: 'stack' }, ...kids);
+}
+
+function fcmRules(detail, setAllow) {
+  const stats = detail.stats || [], allow = detail.allow || [];
+  const allowMap = new Map(allow.map(a => [a.pkg, a]));
+  const statMap = new Map(stats.map(s => [s.pkg, s]));
+  const pkgs = [...new Set([...stats.map(s => s.pkg), ...allow.map(a => a.pkg)])];
+  if (!pkgs.length) return h('p', { class: 'muted' }, '最近 24 小时还没有转发记录。默认转发所有非系统应用的消息，只过滤明确标为普通（normal）优先级的。');
+  const rows = pkgs.map(pkg => {
+    const s = statMap.get(pkg), a = allowMap.get(pkg);
+    const blocked = !!a && !a.allowed, allPri = !!a && a.all_priorities;
+    return h('tr', {},
+      h('td', { class: 'mono' }, pkg),
+      h('td', {}, String(s?.recv ?? 0)),
+      h('td', {}, String(s?.filtered ?? 0)),
+      h('td', {}, blocked ? badge('warn', 'ban', '已停') : allPri ? badge('ok', 'bell', '全优先级') : badge('ok', 'check', '转发中')),
+      h('td', { class: 'row-actions' },
+        btn(blocked ? '恢复转发' : '停止转发', { kind: 'sm' + (blocked ? '' : ' danger'), onClick: () => setAllow(pkg, blocked, allPri) }),
+        blocked ? null : btn(allPri ? '过滤普通优先级' : '全部优先级', { kind: 'sm', onClick: () => setAllow(pkg, true, !allPri) })));
+  });
+  return h('div', {},
+    h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
+      h('thead', {}, h('tr', {}, ['应用', '已转发', '已过滤', '状态', ''].map(t => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, rows))),
+    h('p', { class: 'field-hint' }, '默认转发所有非系统应用的消息，只过滤明确标为普通（normal）优先级的。“停止转发”把应用加入黑名单；“全部优先级”连普通优先级也转发，更费电。'));
+}
+
+async function fcmAction(d, action, okMsg) {
+  try { await api('POST', 'fcm/' + encodeURIComponent(d.id) + '/' + action); toast(okMsg); reload(loadDevices); }
+  catch (e) { toast(errText(e), 'bad'); }
+}
+function fcmDisable(d) {
+  confirmDialog({
+    title: '停用接管', ok: '停用',
+    text: ['停用“', strong(d.name || d.id), '”的 FCM 接管后，服务器会断开它的 Google 推送连接；凭据和规则保留，设备可以在手机模块网页里重新开启。'],
+    onOk: async () => { await api('POST', 'fcm/' + encodeURIComponent(d.id) + '/disable'); toast('已停用'); reload(loadDevices); },
+  });
+}
+function fcmDelete(d) {
+  confirmDialog({
+    title: '删除接管数据', ok: '删除',
+    text: ['删除“', strong(d.name || d.id), '”的全部 FCM 数据：加密凭据、转发规则、统计和待转发队列都会清除。设备需要重新开启接管并重新上报凭据。'],
+    onOk: async () => { await api('DELETE', 'fcm/' + encodeURIComponent(d.id)); delete S.fcmDetail[d.id]; toast('已删除'); reload(loadDevices); },
   });
 }
 

@@ -239,7 +239,19 @@ log_level = "info"
 - WebUI：状态（在线、当前网络与 T、各网络 T、搭车/射频已开/兜底/试探心跳次数，以及不单独唤醒射频的心跳占比、重连、消息数、失败原因、最近错误）、配置编辑、测试通知、日志、重启。**所有用户输入都用 base64 传给 shell**，不拼接字符串。
 - 打包：`tools/package-module.ps1` → `dist/xpush-<版本>.zip`。
 
-## 6. 验收标准
+## 6. FCM 接管
+
+让服务器以设备的身份连上 Google 推送（FCM / MCS），把收到的消息经 XPush 转发回手机，由模块以 root 重新注入成 `com.google.android.c2dm.intent.RECEIVE` 广播，目标应用的 Firebase SDK 照常处理。解决国内 GMS 连不上 mtalk、FCM 收不到的问题。默认关闭，按设备开启。
+
+- **凭据**：手机开启时，xpushd 读本机 GMS 的 checkin 凭据——android_id（`dumpsys` 的 GcmService DeviceID）和 security_token（`CheckinService.xml`）——通过 WebSocket 上报服务器。服务器用 `XPUSH_FCM_KEY`（32 字节，AES-256-GCM）加密后存库，AAD 绑定设备名与 android_id。密钥只走环境变量，不写配置文件、不入库；换密钥会导致已存凭据无法解密。
+- **接收**：服务器 `internal/fcm` 是手写的 MCS 客户端（proto2 wire 自行编解码，不引第三方 protobuf）。以 `AuthService=ANDROID_ID`、`UseRMQ2` 登录 `mtalk.google.com:5228`，收 `DataMessageStanza`，用累计/选择确认（SelectiveAck）回执，心跳保活。每设备一条连接、一个 worker，断线退避重连；凭据失效（`auth_failed`）熔断，等设备重新上报。
+- **过滤与转发**：`category`（目标包）命中系统包（android、gms、gsf）直接丢弃；其余默认转发，只过滤明确标为普通（normal）优先级的消息。可按包设黑名单或放开全部优先级（`fcm_allow` 表，默认“转发、过滤 normal”）。转发的消息以 `op=fcm` 入队，与普通推送（`op=post`）分开限额、分开去重（按 `persistent_id`）。
+- **注入**：手机 xpushd 收到 `op=fcm` 消息，用 app_process 以 uid 0 拉起 `xpush.Injector`，向目标包的 `FirebaseInstanceIdReceiver`（或首个匹配的接收器）发 `c2dm` 广播。广播带 `BroadcastOptions` 的临时白名单（`setTemporaryAppAllowlist` 15 s、FGS_ALLOWED、REASON_PUSH_MESSAGING）加 `FLAG_RECEIVER_FOREGROUND`，解除 Doze 对被唤醒应用的网络与前台服务限制；root 满足接收器的 `c2dm.permission.SEND`。注入失败走 `op=fcm` 专用的短退避，不走普通推送的长退避。
+- **能力协商**：hello 握手用 `caps:["fcm"]` 互相声明；只有双方都支持时服务器才下发 `op=fcm`、手机才上报凭据，旧服务端/旧模块不受影响。
+- **数据库**（迁移版本 7）：`queue` 加 `op` 列；新增 `fcm_devices`（每设备凭据与开关）、`fcm_allow`（按包规则）、`fcm_stats`（按包按小时的收到/送达/失败/过滤计数）、`fcm_persistent_ids`（去重）。
+- **后台与设备端**：管理后台的**设备页**每台设备卡片显示 FCM 接管状态，展开可看按应用的转发统计并重连、停用、删除、按包改规则。设备在手机模块网页里自行开启或关闭，并能看到服务器回报的连接状态。
+
+## 7. 验收标准
 
 1. 亮屏 3 s 内、深度 Doze 下 10 s 内弹出通知；以目标应用名义显示；标题/正文/图标正确；点击直接打开 link。
 2. 目标应用被 NoActive 冻结时，通知照常显示，点击能正常打开。
@@ -249,7 +261,7 @@ log_level = "info"
 6. 待机 24 h：兜底心跳（不含射频已开时发的）占全部心跳 < 20%；Battery Historian 中 xpushd、notifier 无异常唤醒。
 7. 服务器从不主动发包；Wi-Fi 下连接能空闲 ≥ 30 分钟不被中间设备断开。
 
-## 7. 暂不做
+## 8. 暂不做
 
 - `priority=normal`（攒到心跳时下发）：与累计确认有冲突，v1 去掉，所有消息立即下发。
 - 端到端加密。v1：消息确认后服务器立即删除正文。

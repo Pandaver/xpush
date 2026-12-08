@@ -25,3 +25,6 @@ queue_limit = 1000
 # [[devices]]
 # id = "mi14"
 # token = "<独立生成的设备 token>"
+
+# FCM 接管（可选）：以环境变量 XPUSH_FCM_KEY 配置 32 字节密钥（hex 或 base64），不在此文件里。
+# 设置后重启即可启用，详见使用说明的“FCM 接管”。

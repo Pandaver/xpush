@@ -110,8 +110,13 @@ func (m *Manager) Status(device string) State {
 
 func (m *Manager) setState(device string, s State) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Keep the last successful connect time across connecting/error/stopped
+	// transitions; only a fresh "connected" state carries a new LastConnect.
+	if s.LastConnect == 0 {
+		s.LastConnect = m.states[device].LastConnect
+	}
 	m.states[device] = s
-	m.mu.Unlock()
 }
 
 func (m *Manager) runDevice(ctx context.Context, device string) {
