@@ -34,6 +34,7 @@ public final class Injector {
     private static final int FLAG_RECEIVER_FOREGROUND = 0x10000000;
     // Reserved extras that app data must never overwrite.
     private static final String ACTION = "com.google.android.c2dm.intent.RECEIVE";
+    private static final String GMS = "com.google.android.gms";
 
     private final Context system;
 
@@ -86,11 +87,14 @@ public final class Injector {
         if (pkg.isEmpty()) throw new Failure("bad_request");
         int serial = m.optInt("user_id", 0);
         UserHandle user = resolveUser(serial);
-        ComponentName receiver = resolveReceiver(pkg, user);
+        ComponentName receiver = GMS.equals(pkg) ? resolveGmsReceiver(user) : resolveReceiver(pkg, user);
         if (receiver == null) throw new Failure("no_receiver");
 
         Intent intent = new Intent(ACTION).setPackage(pkg).setComponent(receiver);
         intent.addFlags(FLAG_INCLUDE_STOPPED_PACKAGES | FLAG_RECEIVER_FOREGROUND);
+        // GMS's own messages (Find My Device, sign-in prompts) go to its internal
+        // receiver, which routes them by category like GMS's own dispatch does.
+        if (GMS.equals(pkg)) intent.addCategory(pkg);
         JSONObject data = m.optJSONObject("data");
         if (data != null) {
             for (Iterator<String> it = data.keys(); it.hasNext(); ) {
@@ -146,6 +150,28 @@ public final class Injector {
             if (ai.name != null && ai.name.contains("FirebaseInstanceIdReceiver")) firebase = cn;
         }
         return firebase != null ? firebase : firstEnabled;
+    }
+
+    // GMS's own messages are handled by its internal receiver; anything else
+    // there is not a safe target, so fail rather than guess.
+    private ComponentName resolveGmsReceiver(UserHandle user) throws Exception {
+        PackageManager pm = system.getPackageManager();
+        // No category in the query: an explicit broadcast ignores it, and the
+        // receiver's filter need not list it.
+        Intent query = new Intent(ACTION).setPackage(GMS);
+        int userId = ((Number) Hidden.call(Hidden.method(UserHandle.class, "getIdentifier"), user)).intValue();
+        Method q = Hidden.variants(pm.getClass(), "queryBroadcastReceiversAsUser",
+                new Class<?>[]{Intent.class, int.class, int.class});
+        Object res = Hidden.call(q, pm, query, 0x00080000 | 0x00040000, userId);
+        if (!(res instanceof List)) throw new Failure("no_package");
+        for (Object o : (List<?>) res) {
+            ActivityInfo ai = ((ResolveInfo) o).activityInfo;
+            if (ai != null && ai.enabled && GMS.equals(ai.packageName) && ai.name != null
+                    && ai.name.endsWith("GmsIntentOperationService$PersistentInternalReceiver")) {
+                return new ComponentName(ai.packageName, ai.name);
+            }
+        }
+        return null;
     }
 
     private Bundle buildAllowlist() throws Exception {
