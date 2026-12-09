@@ -271,6 +271,13 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
 .fcm-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
 .fcm-actions .btn{flex:1;min-width:140px}
 .fcm-actions .btn.primary{margin-top:0}
+.sw{position:relative;width:46px;height:28px;flex:none;border:0;border-radius:999px;background:var(--line);padding:0;cursor:pointer;transition:background .2s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .2s}
+.sw[aria-checked=true]{background:var(--primary)}
+.sw[aria-checked=true]::after{transform:translateX(18px)}
+.sw:disabled{opacity:.5;cursor:default}
+.row-s.warn{color:var(--amber)}
+.gms-row .row-s{white-space:normal}
 .btn.danger-text{color:var(--red)}
 .infobox{margin:14px 0 0;padding:12px 14px;border-radius:13px;background:var(--surface-2);color:var(--text-2);font-size:13px;line-height:1.6}
 .infobox b{color:var(--text)}
@@ -1013,7 +1020,7 @@ function segBind(id, set) { for (const b of $(id).children) b.onclick = () => { 
 // The XPush server signs in to Google's push service as this phone and relays what
 // arrives; xpushd hands each message to its app. Only this page can switch it on,
 // because only the phone can read its own Google credentials.
-let fcmData = null, fcmBusy = false, fcmErr = '', fcmSheetKey = '', fcmFoldOpen = false;
+let fcmData = null, fcmBusy = false, fcmErr = '', fcmSheetKey = '', fcmFoldOpen = false, gmsData = null, gmsSeq = 0;
 const fcmInfo = () => status?.fcm || fcmData;
 function fcmState() {
   const s = status, f = fcmInfo();
@@ -1056,10 +1063,12 @@ async function fcmLoad() {
   if (fcmLoading) return;
   fcmLoading = true;
   fcmLoadedAt = Date.now();
+  const seq = gmsSeq;  // a toggle meanwhile makes this answer stale
   try {
-    const r = JSON.parse(await exec(BIN + ' fcm_status', 10000));
+    const r = JSON.parse(await exec(BIN + ' fcm_status', 30000));
     if (r && r.fcm) { fcmData = r.fcm; if (status) status.fcm = r.fcm; }
     if (r && r.confirmed) fcmConfirmedAt = Date.now();
+    if (r && r.gms && seq === gmsSeq) gmsData = r.gms;
   } catch { /* keep the last known state */ }
   finally { fcmLoading = false; }
   renderFcmHome();
@@ -1075,7 +1084,7 @@ const FCM_ERRS = {
 function renderFcmSheet() {
   const body = $('fcmBody'), st = fcmState() || 'waiting', f = fcmInfo() || {}, [tag, cls] = FCM_TAG[st];
   const {id: _id, ...shown} = f;  // a new request id alone changes nothing on screen
-  const key = JSON.stringify([st, shown, fcmErr, fcmBusy]);
+  const key = JSON.stringify([st, shown, fcmErr, fcmBusy, gmsData]);
   if (key === fcmSheetKey) return;
   fcmSheetKey = key;
   body.replaceChildren();
@@ -1120,6 +1129,7 @@ function renderFcmSheet() {
   if (['running', 'connecting', 'error', 'auth_failed'].includes(st)) button('暂停接管', 'ghost danger-text', 'fcm_disable', '已暂停接管',
     ['暂停 FCM 接管？', '服务器会断开 Google 推送连接，这期间经服务器代收的推送收不到。凭据和规则会保留，随时可以恢复。', '暂停']);
   if (acts.children.length) body.append(acts);
+  if (f.has_creds && gmsData) renderGms(body);
   if (f.has_creds && !fcmNewServer(f)) body.append(el('p', 'note', '服务器版本较旧，升级后能在这里看到每个应用的代收情况。'));
   if (f.has_creds && fcmNewServer(f)) {
     const stats = f.stats.slice().sort((a, b) => (b.recv || 0) - (a.recv || 0));
@@ -1141,9 +1151,59 @@ function renderFcmSheet() {
   }
   const fold = el('details', 'fold'); fold.open = fcmFoldOpen; fold.addEventListener('toggle', () => { fcmFoldOpen = fold.open; }); const sum = el('summary'); sum.append(el('span', null, '说明')); sum.insertAdjacentHTML('beforeend', svg('down', 18)); fold.append(sum);
   const ul = el('ul');
-  for (const t of ['被代收的应用要开着通知权限，送到后才会显示。', '系统组件的消息不转发，Google 服务本身照常工作。', '暂停后凭据保留，恢复时不用重新确认；在管理后台也能暂停、恢复或清除凭据。', 'FCM 代收的消息不受“配置”里“允许的应用”限制。'])
+  for (const t of ['被代收的应用要开着通知权限，送到后才会显示。', 'Google 服务自己的推送，比如查找设备、登录确认，也会转交给 Google 服务处理；它还要联网向 Google 取具体内容，国内需要开着 VPN。', '暂停后凭据保留，恢复时不用重新确认；在管理后台也能暂停、恢复或清除凭据。', 'FCM 代收的消息不受“配置”里“允许的应用”限制。'])
     ul.append(el('li', null, t));
   fold.append(ul); body.append(fold);
+}
+// GMS keeps logging in to Google's push service on its own; each login knocks the
+// server's connection off, and here it connects and drops all day. xpushd can
+// firewall GMS's own connection while the server stands in for it.
+const GMS_OFF = {takeover_off: '接管暂停时不生效', relay_down: '服务器连不上 Google，已放开 GMS',
+  offline: '手机连不上服务器，已放开 GMS', waiting: '等服务器确认接管正常后生效',
+  server_unsupported: '服务器版本较旧，不支持屏蔽', failed: '设置防火墙规则失败，GMS 照常连接',
+  clear_failed: '撤除防火墙规则失败，GMS 可能仍被挡住'};
+function renderGms(body) {
+  const g = gmsData;
+  body.append(el('div', 'sub-h', 'GMS 自己的连接'));
+  const list = el('ul', 'list'), li = el('li', 'row gms-row'), m = el('div', 'row-m');
+  // Say what the firewall actually does, not what the switch asks for.
+  let text, warn = false;
+  if (g.pending) text = '正在应用…';
+  else if (g.applied) {
+    text = g.block ? '已屏蔽，Google 推送只由服务器代收' : '正在放开…';
+    if (g.connected === true) { text = '已设置屏蔽，但 GMS 仍连着 Google'; warn = true; }
+  } else if (!g.block) text = g.reason === 'clear_failed' ? GMS_OFF.clear_failed : '已关闭，GMS 照常自己连接 Google';
+  else text = GMS_OFF[g.reason] || '暂未生效';
+  if (['failed', 'clear_failed'].includes(g.reason)) warn = true;
+  const sub = el('div', 'row-s' + (warn ? ' warn' : ''), text);
+  m.append(el('div', 'row-t', '屏蔽 GMS 的推送连接'), sub);
+  const sw = el('button', 'sw'); sw.type = 'button';
+  sw.setAttribute('role', 'switch'); sw.setAttribute('aria-checked', String(!!g.block));
+  sw.setAttribute('aria-label', '屏蔽 GMS 的推送连接'); sw.disabled = fcmBusy;
+  sw.onclick = () => gmsToggle(!g.block);
+  li.append(m, sw); list.append(li); body.append(list);
+  body.append(el('p', 'note', '开着时 GMS 不再自己连 Google 推送，不会反复连接、把服务器挤掉，也更省电。服务器连不上 Google 或手机连不上服务器时，会自动放开 GMS：前者在服务器断开 5 分钟后、随手机下一次心跳生效，后者在 10 分钟后生效。'));
+}
+async function gmsToggle(on) {
+  if (fcmBusy) return;
+  fcmBusy = true; fcmErr = ''; gmsSeq++; renderFcmSheet();
+  try {
+    const r = JSON.parse(await exec(BIN + (on ? ' gms_block_on' : ' gms_block_off'), 25000));
+    if (r.ok === false) throw new Error(r.err || '失败');
+    const g = r.gms || {};
+    gmsData = r.gms || gmsData;
+    // Report what the firewall did, not just that the setting was saved.
+    if (g.pending) toast('设置已保存，正在应用');
+    else if (g.reason === 'clear_failed') fcmErr = '设置已保存，但' + GMS_OFF.clear_failed;
+    else if (on && !g.applied) toast('设置已保存，' + (GMS_OFF[g.reason] || '暂未生效'));
+    else toast(on ? '已屏蔽 GMS 的推送连接' : '已放开，GMS 会自己重新连接');
+  } catch (e) { fcmErr = e.message === '命令超时' ? '操作结果待确认，请稍后看状态' : '操作失败：' + e.message; }
+  finally {
+    fcmBusy = false; renderFcmSheet();
+    // A status query still running from before would be dropped as stale; ask again after it.
+    const again = () => fcmLoading ? setTimeout(again, 500) : fcmLoad();
+    again();
+  }
 }
 async function fcmAction(cmd, note) {
   if (fcmBusy) return;
