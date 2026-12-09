@@ -111,6 +111,7 @@ func New(db *store.Store, c config.Config, log *slog.Logger) (*Server, error) {
 	s.cfg = c
 	db.SetFCMKey(c.FCMKey)
 	s.fcm = fcm.NewManager(db, fcm.Config{ClientID: "android-31", NetworkType: 1}, log, s.wakeDevice)
+	s.fcm.OnState = func(device string) { s.pushFCMStatus(device, false) }
 	if err := s.reload(); err != nil {
 		return nil, err
 	}

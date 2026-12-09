@@ -22,11 +22,36 @@ func (s *Server) wakeDevice(device string) {
 	}
 }
 
+// pushFCMStatus queues an unsolicited fcm_status_res for a device's live
+// session: the relay's health changed, and a phone that blocks GMS's own
+// connection needs to know when to hand FCM back. A change the server noticed
+// itself (fcm.Manager.OnState) rides the device's next heartbeat, so the server
+// still never wakes the phone on its own; an admin action is sent at once.
+func (s *Server) pushFCMStatus(device string, wake bool) {
+	sl := s.slot(device, false)
+	if sl == nil {
+		return
+	}
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.active != nil {
+		sl.active.statusDue.Store(true)
+		if wake {
+			select {
+			case sl.active.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
 // serverCaps advertises optional protocol features in hello_ok. "fcm_id": FCM
 // control frames carry an id that the fcm_status_res answering them echoes.
 func (s *Server) serverCaps() []string {
 	if s.db.FCMEnabled() {
-		return []string{"fcm", "fcm_id"}
+		// "fcm_gms": GMS's own messages are relayed, and relay health changes
+		// are sent to the phone, so a phone may block GMS's own connection.
+		return []string{"fcm", "fcm_id", "fcm_gms"}
 	}
 	return nil
 }
@@ -65,6 +90,8 @@ func decUint64(v string) (uint64, bool) {
 // credential the server still holds; a fresh upload (the page asked for consent)
 // may create one.
 func (s *Server) handleFCMCreds(ss *session, req protocol.Request) error {
+	ss.statusMu.Lock()
+	defer ss.statusMu.Unlock()
 	reply := func(extra map[string]any) error { return ss.write(s.fcmStatusFrame(ss, req.ID, extra)) }
 	if !s.db.FCMEnabled() {
 		return reply(map[string]any{"error": "fcm_unavailable"})
@@ -101,6 +128,8 @@ func (s *Server) handleFCMCreds(ss *session, req protocol.Request) error {
 
 // handleFCMDisable lets the device turn off its own takeover.
 func (s *Server) handleFCMDisable(ss *session, id uint64) error {
+	ss.statusMu.Lock()
+	defer ss.statusMu.Unlock()
 	if err := s.db.SetFCMEnabled(ss.ctx, ss.device, false, time.Now().UnixMilli()); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		s.log.Warn("fcm_disable", "device", ss.device, "err", err)
 		return ss.write(s.fcmStatusFrame(ss, id, map[string]any{"error": "store_error"}))
@@ -111,6 +140,8 @@ func (s *Server) handleFCMDisable(ss *session, id uint64) error {
 }
 
 func (s *Server) handleFCMStatus(ss *session, id uint64) error {
+	ss.statusMu.Lock()
+	defer ss.statusMu.Unlock()
 	return ss.write(s.fcmStatusFrame(ss, id, nil))
 }
 
@@ -138,6 +169,12 @@ func (s *Server) fcmStatusFrame(ss *session, id uint64, extra map[string]any) ma
 	if !d.Enabled {
 		st.MCS = "stopped"
 	}
+	// How long the relay has been without a connection; a phone that blocks
+	// GMS hands FCM back to it after fcm.DownNotify.
+	var downMs int64
+	if st.MCS != "connected" && st.MCS != "stopped" && st.DownSince > 0 {
+		downMs = max(time.Now().UnixMilli()-st.DownSince, 0)
+	}
 	frame := map[string]any{
 		"t":             "fcm_status_res",
 		"available":     s.db.FCMEnabled(),
@@ -146,6 +183,7 @@ func (s *Server) fcmStatusFrame(ss *session, id uint64, extra map[string]any) ma
 		"android_last4": last4(d.AndroidID),
 		"mcs":           st.MCS,
 		"last_connect":  st.LastConnect,
+		"mcs_down_ms":   downMs,
 		"last_error":    truncate(st.LastError, 300),
 		"last_checkin":  d.LastCheckin,
 		"stats":         kept,
@@ -216,6 +254,7 @@ func (s *Server) adminFCM(w http.ResponseWriter, r *http.Request, rt adminRoute)
 				return
 			}
 			s.fcm.Disable(rt.key)
+			s.pushFCMStatus(rt.key, true)
 			reply(w, 200, map[string]any{"ok": true})
 		}
 	case "fcm/reconnect":
@@ -227,6 +266,7 @@ func (s *Server) adminFCM(w http.ResponseWriter, r *http.Request, rt adminRoute)
 			return
 		}
 		s.fcm.Disable(rt.key)
+		s.pushFCMStatus(rt.key, true)
 		reply(w, 200, map[string]any{"ok": true})
 	case "fcm/enable":
 		if err := s.db.SetFCMEnabled(ctx, rt.key, true, time.Now().UnixMilli()); err != nil {
@@ -234,6 +274,7 @@ func (s *Server) adminFCM(w http.ResponseWriter, r *http.Request, rt adminRoute)
 			return
 		}
 		s.fcm.Enable(rt.key)
+		s.pushFCMStatus(rt.key, true)
 		reply(w, 200, map[string]any{"ok": true})
 	case "fcm/allow":
 		var body struct {
@@ -319,10 +360,16 @@ func (s *Server) adminFCMDevice(w http.ResponseWriter, r *http.Request, device s
 	if !d.Enabled {
 		st.MCS = "stopped"
 	}
+	// How long the relay has been without a connection; a phone that blocks
+	// GMS hands FCM back to it after fcm.DownNotify.
+	var downMs int64
+	if st.MCS != "connected" && st.MCS != "stopped" && st.DownSince > 0 {
+		downMs = max(time.Now().UnixMilli()-st.DownSince, 0)
+	}
 	reply(w, 200, map[string]any{
 		"device": device, "enabled": d.Enabled, "has_creds": d.HasCreds,
 		"android_last4": last4(d.AndroidID), "last_checkin": d.LastCheckin,
 		"mcs": st.MCS, "last_connect": st.LastConnect, "last_error": st.LastError,
-		"stats": stats, "allow": allow,
+		"mcs_down_ms": downMs, "stats": stats, "allow": allow,
 	})
 }

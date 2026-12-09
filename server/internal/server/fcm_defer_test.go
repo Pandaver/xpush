@@ -163,3 +163,60 @@ func TestFCMControlEchoesIDAndResumeNeedsCreds(t *testing.T) {
 		t.Fatalf("resume = %v", v)
 	}
 }
+
+// A relay health change reaches the live session as an unsolicited status frame:
+// at once for an admin action, otherwise with the device's next heartbeat.
+func TestPushFCMStatusReachesSession(t *testing.T) {
+	f := setup(t, 120)
+	ctx := t.Context()
+	f.app.db.SetFCMKey(bytes.Repeat([]byte{7}, 32))
+	if _, err := f.app.db.SetFCMCreds(ctx, "one", "100", 200, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	idle := make(chan struct{}, 16)
+	f.app.deliverIdle = func(string) { idle <- struct{}{} }
+	c := f.dial(t)
+	fcmHello(t, c)
+	read(t, c, "fcm_status_res")
+	select {
+	case <-idle:
+	case <-time.After(3 * time.Second):
+		t.Fatal("delivery loop never went idle")
+	}
+	f.app.pushFCMStatus("one", false)
+	time.Sleep(300 * time.Millisecond)
+	// Frames keep their order: a status sent without a heartbeat would already
+	// be waiting ahead of the heartbeat reply.
+	sendFrame(t, c, protocol.Request{Type: "p"})
+	read(t, c, "P")
+	var v map[string]any
+	if err := protocol.Read(ctx, c, 3*time.Second, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v["t"] != "fcm_status_res" || v["id"] != nil || v["enabled"] != true {
+		t.Fatalf("pushed status = %v", v)
+	}
+	if _, ok := v["mcs_down_ms"]; !ok {
+		t.Fatalf("pushed status lacks mcs_down_ms: %v", v)
+	}
+}
+
+func TestAdminFCMActionPushesStatusAtOnce(t *testing.T) {
+	f := setup(t, 120)
+	ctx := t.Context()
+	f.app.db.SetFCMKey(bytes.Repeat([]byte{7}, 32))
+	if _, err := f.app.db.SetFCMCreds(ctx, "one", "100", 200, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	c := f.dial(t)
+	fcmHello(t, c)
+	var v map[string]any
+	if err := protocol.Read(ctx, c, 3*time.Second, &v); err != nil {
+		t.Fatal(err)
+	}
+	f.app.pushFCMStatus("one", true)
+	v = nil
+	if err := protocol.Read(ctx, c, 3*time.Second, &v); err != nil || v["t"] != "fcm_status_res" {
+		t.Fatalf("pushed status = %v, %v", v, err)
+	}
+}

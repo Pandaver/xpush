@@ -29,15 +29,20 @@ type slot struct {
 }
 
 type session struct {
-	id            uint64
-	device        string
-	hash          string
-	conn          *websocket.Conn
-	ctx           context.Context
-	cancel        context.CancelCauseFunc
-	start         time.Time
-	wake          chan struct{}
-	fcmCapable    bool // set once in activate, read by the delivery goroutine
+	id         uint64
+	device     string
+	hash       string
+	conn       *websocket.Conn
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	start      time.Time
+	wake       chan struct{}
+	fcmCapable bool        // set once in activate, read by the delivery goroutine
+	statusDue  atomic.Bool // an unsolicited fcm_status_res is to be sent
+	// statusMu orders fcm_status_res frames: a control reply (change, snapshot,
+	// write) and a pushed status (snapshot, write) from the delivery goroutine
+	// never interleave, so the phone never sees an older snapshot last.
+	statusMu      sync.Mutex
 	activityMu    sync.Mutex
 	lastActivity  time.Time
 	lastHeartbeat time.Time // Owned by the reader.
@@ -281,6 +286,11 @@ func (s *Server) deliver(ss *session) error {
 	for {
 		if ss.ctx.Err() != nil {
 			return context.Cause(ss.ctx)
+		}
+		if ss.statusDue.Swap(false) && ss.fcmCapable {
+			if err := s.handleFCMStatus(ss, 0); err != nil {
+				return err
+			}
 		}
 		msg, dropped, err := s.db.Next(ss.ctx, ss.device, after, time.Now().UnixMilli())
 		s.logDrops(dropped)
