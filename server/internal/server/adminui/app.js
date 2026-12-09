@@ -6,7 +6,7 @@
 const $ = id => document.getElementById(id);
 const S = {
   server: null, pwSource: '', setupTimer: 0, module: undefined, page: '', overview: null, history: null, tokens: null, devices: null, icons: null,
-  security: null, fcm: null, fcmDetail: {}, loginOpts: null, pendingPw: '', codeMode: 'totp',
+  security: null, fcm: null, detail: null, deviceId: '', chartMode: 'api', loginOpts: null, pendingPw: '', codeMode: 'totp',
   timer: 0, ro: null, track: 0, sendForm: null, tableOpen: false, blobs: new Map(),
   update: undefined, updateBusy: false, updateManual: false, updateErr: '', updateAt: 0, updateHidden: '', updateGen: 0,
 };
@@ -77,6 +77,8 @@ const ICONS = {
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   shield: '<path d="M12 21.5s7.5-3.6 7.5-9.6V5.6L12 2.8 4.5 5.6v6.3c0 6 7.5 9.6 7.5 9.6z"/><path d="m9 12 2 2 4-4"/>',
+  access: '<path d="M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0zM12 17v4"/>',
+  back: '<path d="m15 6-6 6 6 6"/>',
   passkey: '<circle cx="9" cy="7.5" r="4"/><path d="M2.5 20.5a6.5 6.5 0 0 1 10-5.5"/><circle cx="18" cy="13.5" r="2.5"/><path d="M18 16v5.5M18 19.5h2"/>',
 };
 function icon(name, size = 18) {
@@ -153,11 +155,16 @@ const APPS = {
   'com.xingin.xhs': '小红书', 'com.coolapk.market': '酷安', 'com.alibaba.android.rimet': '钉钉', 'com.ss.android.lark': '飞书',
   'com.sina.weibo': '微博', 'com.jingdong.app.mall': '京东', 'com.ss.android.ugc.aweme': '抖音', 'com.github.android': 'GitHub',
   'com.google.android.gm': 'Gmail', 'com.twitter.android': 'X', 'com.discord': 'Discord', 'com.whatsapp': 'WhatsApp',
+  'com.azure.authenticator': 'Microsoft Authenticator', 'com.google.android.apps.authenticator2': 'Google 身份验证器',
+  'com.paypal.android.p2pmobile': 'PayPal', 'com.openai.chatgpt': 'ChatGPT', 'com.anthropic.claude': 'Claude',
+  'com.instagram.android': 'Instagram', 'com.facebook.orca': 'Messenger', 'org.thoughtcrime.securesms': 'Signal',
+  'com.slack': 'Slack', 'com.google.android.youtube': 'YouTube', 'com.booking': 'Booking',
 };
 const appName = pkg => APPS[pkg] || (pkg ? pkg.split('.').pop() : '未知应用');
 const RESULT = {
   notifications_disabled: '应用通知已关闭', channel_disabled: '推送类别已关闭', no_package: '应用未安装', not_allowed: '不在手机允许列表',
   gave_up: '多次失败已放弃', temporary: '临时错误', bad_request: '请求无效', revoked: '设备已作废',
+  no_receiver: '应用不接收 FCM', inject_failed: '交给应用时出错', fcm_unsupported: '模块不支持 FCM',
 };
 const resultText = r => RESULT[r] || r || '失败';
 const ERR = {
@@ -312,20 +319,26 @@ const PAGES = {
     title: '概览', nav: '概览', ready: () => !!S.overview, load: loadOverview, render: renderOverview,
     actions: () => [btn('刷新', { icon: 'refresh', short: true, onClick: () => showPage('overview') })],
   },
+  devices: {
+    title: '设备', nav: '设备', ready: () => !!S.devices, load: loadDevices, render: renderDevices,
+    actions: () => [S.module?.public_update && btn('下载升级包', { icon: 'download', short: true, onClick: showUpgradePackage }),
+      btn('添加设备', { icon: 'plus', kind: 'primary', short: true, onClick: addDevice })].filter(Boolean),
+  },
+  // Device detail, #/devices/<id>; highlighted as "devices" in the navigation.
+  device: {
+    title: '设备', navAs: 'devices', ready: () => S.detail?.id === S.deviceId && !!S.devices, load: loadDevice, render: renderDevice,
+    actions: () => [btn('刷新', { icon: 'refresh', short: true, onClick: () => showPage('device') })],
+  },
   history: {
     title: '推送记录', nav: '记录', ready: () => S.history?.hash === location.hash, load: loadHistory, render: renderHistory,
     actions: () => [btn('刷新', { icon: 'refresh', short: true, onClick: () => showPage('history') })],
   },
-  tokens: {
-    title: 'API 令牌', nav: '令牌', ready: () => !!S.tokens, load: loadTokens, render: renderTokens,
-    actions: () => [btn('新建令牌', { icon: 'plus', kind: 'primary', short: true, onClick: createToken })],
-  },
-  devices: {
-    title: '设备', nav: '设备', ready: () => !!S.devices, load: loadDevices, render: renderDevices,
-    actions: () => [btn('添加设备', { icon: 'plus', kind: 'primary', short: true, onClick: addDevice })],
-  },
   send: { title: '发送测试', nav: '发送', ready: () => !!(S.devices && S.icons), load: loadSend, render: renderSend, keepOnRefresh: true },
-  icons: { title: '图标', nav: '图标', ready: () => !!S.icons, load: loadIcons, render: renderIcons },
+  // API tokens and notification icons: everything a script needs to send through XPush.
+  access: {
+    title: '接入', nav: '接入', ready: () => !!(S.tokens && S.icons), load: loadAccess, render: renderAccess,
+    actions: () => accessTab() === 'tokens' ? [btn('新建令牌', { icon: 'plus', kind: 'primary', short: true, onClick: createToken })] : [],
+  },
   security: { title: '账号安全', ready: () => !!S.security, load: loadSecurity, render: renderSecurity },
 };
 async function loadOverview() {
@@ -334,24 +347,58 @@ async function loadOverview() {
   if (!S.updateBusy && Date.now() - S.updateAt > UPDATE_RECHECK_MS) checkUpdate();
 }
 async function loadTokens() { S.tokens = (await api('GET', 'tokens')).tokens || []; }
-async function loadDevices() {
-  const [list, mod, fcm] = await Promise.all([
+// Device data is fetched by several pages at once. Each fetch takes a ticket when it
+// starts and only a fetch newer than the one last applied may update the cache, so
+// answers arriving out of order never put older data back.
+let devicesTicket = 0, devicesApplied = 0;
+async function fetchDevices() {
+  const ticket = ++devicesTicket;
+  const data = await Promise.all([
     api('GET', 'devices'),
     api('GET', 'module').catch(e => (e.code === 'no_module' ? null : undefined)),
     api('GET', 'fcm').catch(() => ({ available: false, devices: [] })),
   ]);
+  return { ticket, data };
+}
+function commitDevices({ ticket, data: [list, mod, fcm] }) {
+  if (ticket < devicesApplied) return;
+  devicesApplied = ticket;
   S.devices = list.devices || [];
   if (mod !== undefined) S.module = mod;
   S.fcm = fcm;
 }
+async function loadDevices() { commitDevices(await fetchDevices()); }
+let detailRequest = 0;
+async function loadDevice() {
+  const id = S.deviceId, request = ++detailRequest;
+  const [devices, recent] = await Promise.all([fetchDevices(), api('GET', 'history?' + new URLSearchParams({ device: id, size: 5 }))]);
+  const fcmList = devices.data[2];
+  const entry = fcmList.available ? (fcmList.devices || []).find(x => x.device === id) : null;
+  const fcm = entry ? await api('GET', 'fcm/' + encodeURIComponent(id)) : null;
+  // Only the newest request may update the cache: an older one, for this device or
+  // one the user already left, would put stale rules and state back on screen.
+  if (request !== detailRequest) return;
+  commitDevices(devices);
+  S.detail = { id, recent: recent.items || [], fcm };
+}
 async function loadIcons() { S.icons = (await api('GET', 'icons')).icons || []; }
+async function loadAccess() { await Promise.all([loadTokens(), loadIcons()]); }
 async function loadSend() { await Promise.all([loadDevices(), loadIcons()]); }
 async function loadSecurity() { S.security = await api('GET', 'security'); }
 
+// Routes: #/<page>[?query]; #/devices/<id> is a device's detail page; the old
+// #/tokens and #/icons pages are tabs of #/access now.
 function currentPage() {
-  const m = location.hash.match(/^#\/([a-z]+)(?:\?|$)/);
-  return m && Object.hasOwn(PAGES, m[1]) ? m[1] : 'overview';
+  const m = location.hash.match(/^#\/([a-z]+)(?:\/([^?]*))?(?:\?|$)/);
+  if (!m) return 'overview';
+  if (m[1] === 'devices' && m[2]) {
+    try { S.deviceId = decodeURIComponent(m[2]); } catch { return 'devices'; }
+    return 'device';
+  }
+  if (m[1] === 'tokens' || m[1] === 'icons') return 'access';
+  return Object.hasOwn(PAGES, m[1]) && m[1] !== 'device' ? m[1] : 'overview';
 }
+const hashParams = () => new URLSearchParams(location.hash.split('?')[1] || '');
 function repaint() {
   const p = PAGES[S.page];
   if (p && p.ready()) $('view').replaceChildren(...[p.render()].flat());
@@ -360,11 +407,14 @@ let pageRequest = 0;
 async function showPage(name, { quiet = false } = {}) {
   const request = ++pageRequest;
   const p = PAGES[name];
-  const first = S.page !== name;
+  const key = name === 'device' ? 'device:' + S.deviceId : name;
+  const first = S.pageKey !== key;
   S.page = name;
+  S.pageKey = key;
+  const navName = p.navAs || name;
   for (const a of document.querySelectorAll('[data-page]')) {
-    a.classList.toggle('active', a.dataset.page === name);
-    if (a.dataset.page === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    a.classList.toggle('active', a.dataset.page === navName);
+    if (a.dataset.page === navName) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   $('page-title').textContent = p.title;
   document.title = `${p.title} · XPush 管理后台`;
@@ -380,9 +430,11 @@ async function showPage(name, { quiet = false } = {}) {
     if (request !== pageRequest || S.page !== name) return;
     // Pages holding user input (send) are rendered once from cache and not replaced on refresh.
     if (!(p.keepOnRefresh && had)) repaint();
+    // Some header buttons depend on data that just arrived (e.g. whether upgrade packages are public).
+    if (p.actions) $('top-actions').replaceChildren(...p.actions());
   } catch (e) {
     if (request !== pageRequest || S.page !== name || ['unauthorized', 'setup_required', 'setup_expired'].includes(e.code)) return;
-    if (!had) view.replaceChildren(h('div', { class: 'error-state' }, icon('alert', 28), h('span', {}, errText(e)), btn('重试', { onClick: () => { S.page = ''; showPage(name); } })));
+    if (!had) view.replaceChildren(h('div', { class: 'error-state' }, icon('alert', 28), h('span', {}, errText(e)), btn('重试', { onClick: () => { S.page = S.pageKey = ''; showPage(name); } })));
     else if (!quiet) toast(errText(e), 'bad');
   } finally {
     if (request === pageRequest) view.classList.remove('stale');
@@ -399,7 +451,7 @@ async function reload(...loaders) {
 function authScreen(mode, message = '', info = false) {
   clearInterval(S.timer);
   clearInterval(S.setupTimer);
-  S.page = '';
+  S.page = S.pageKey = '';
   S.history = null;
   S.security = null;
   resetUpdate();
@@ -445,7 +497,7 @@ function showApp() {
   $('login').hidden = true;
   $('app').hidden = false;
   $('ver').textContent = `管理后台 · v${S.server.version}`;
-  S.page = '';
+  S.page = S.pageKey = '';
   showPage(currentPage());
   clearInterval(S.timer);
   S.timer = setInterval(() => {
@@ -964,46 +1016,70 @@ function tile(label, [value, unit], sub, tone) {
 function renderOverview() {
   const o = S.overview, st = o.stats, lat = st.latency_ms || {};
   const failed = sum(Object.values(st.failures || {}));
-  const pending = sum(o.devices.map(d => d.pending));
+  const pending = sum(o.devices.map(d => d.pending - (d.pending_fcm || 0)));
   const online = o.devices.filter(d => d.online).length;
   const rate = st.sent ? Math.min(1, st.delivered / st.sent) : null;
   const pct = rate == null ? ['—', ''] : [rate === 1 ? '100' : (rate * 100).toFixed(1), '%'];
   const notice = updateBanner();
+  // FCM relays are counted apart from API pushes; the chart can switch between the two.
+  const fcm = o.fcm?.available && (o.fcm.devices || []).length ? o.fcm : null;
+  const mode = fcm && S.chartMode === 'fcm' ? 'fcm' : 'api';
+  // Receipts and their outcomes land in different hours, so the FCM view plots receipts only.
+  const series = mode === 'fcm' ? fcm.series.map(x => ({ t: x.t, sent: x.recv, delivered: x.recv, failed: 0, removed: 0 })) : o.series;
+  const toggle = fcm && segmented([['api', 'API 推送'], ['fcm', 'FCM 代收']], mode, v => { S.chartMode = v; repaint(); }, '图表内容');
   return [
     h('div', { id: 'update-banner', hidden: !notice.length }, notice),
     h('div', { class: 'tiles' },
-      tile('24 小时发送', [fmtNum(st.sent), '条'], `送达 ${fmtNum(st.delivered)} · 失败 ${fmtNum(failed)}` + (st.removed ? ` · 发送前撤回 ${fmtNum(st.removed)}` : '')),
+      tile('24 小时推送', [fmtNum(st.sent), '条'], `送达 ${fmtNum(st.delivered)} · 失败 ${fmtNum(failed)}` + (st.removed ? ` · 发送前撤回 ${fmtNum(st.removed)}` : '')),
       tile('送达率', pct, pending ? `${pending} 条等待送达` : '没有积压', pending ? 'warn' : ''),
-      tile('送达延迟中位数', msParts(lat.p50), `p95 ${fmtMs(lat.p95)} · 最长 ${fmtMs(lat.max)}`),
+      tile('送达延迟中位数', msParts(lat.p50), `95% 在 ${fmtMs(lat.p95)} 内 · 最长 ${fmtMs(lat.max)}`),
       tile('设备在线', [String(online), `/ ${o.devices.length}`],
         !o.devices.length ? '还没有设备' : online === o.devices.length ? '全部在线' : `${o.devices.length - online} 台离线`,
         !o.devices.length ? '' : online === o.devices.length ? 'ok' : 'warn')),
     // Two independent columns so a short card never leaves a gap beside a tall one.
     h('div', { class: 'ov' },
       h('div', { class: 'col' },
-        h('section', { class: 'card' }, cardHead('最近 24 小时', `共 ${fmtNum(sum(o.series.map(d => d.sent)))} 条`), chart24(o.series)),
+        h('section', { class: 'card' }, cardHead('最近 24 小时', toggle ? null : `共 ${fmtNum(sum(series.map(d => d.sent)))} 条`, toggle),
+          chart24(series, mode === 'fcm' ? { total: '代收', empty: '最近 24 小时没有代收 FCM 消息', single: true } : undefined)),
         recentCard(o.recent)),
-      h('div', { class: 'col' }, devicesMini(o.devices), failuresCard(st.failures), serverCard(o.server))),
+      h('div', { class: 'col' }, devicesCard(o.devices, o.fcm), failuresCard(st.failures), serverCard(o.server, o.fcm))),
   ];
 }
-function devicesMini(devs) {
-  const card = h('section', { class: 'card' }, cardHead('设备', null, h('a', { href: '#/devices', class: 'hint' }, '管理')));
+// Segmented control: one pressed button out of a few; used for chart modes, tabs and FCM rules.
+function segmented(choices, value, onPick, label, disabled = false) {
+  return h('div', { class: 'seg', role: 'group', 'aria-label': label }, choices.map(([v, text, title]) => h('button', {
+    type: 'button', 'aria-pressed': String(v === value), title, disabled,
+    onclick: e => { if (v !== value && !e.currentTarget.disabled) onPick(v, e.currentTarget); },
+  }, text)));
+}
+// Devices with their FCM takeover state. Every row opens the device; the FCM line jumps
+// straight to its takeover section.
+function devicesCard(devs, fcm) {
+  const entries = fcm?.available ? fcm.devices || [] : [];
+  const relayed = sum(entries.map(e => e.totals?.recv));
+  const card = h('section', { class: 'card' }, cardHead(entries.length ? '设备与 FCM' : '设备',
+    entries.length ? `24 小时代收 ${fmtNum(relayed)} 条` : null, entries.length ? null : h('a', { href: '#/devices', class: 'hint' }, '管理')));
   if (!devs.length) {
     card.append(empty('devices', '还没有设备', '添加一台手机后才能收到推送。', h('a', { class: 'btn primary', href: '#/devices' }, '去添加')));
     return card;
   }
   const now = Date.now();
   for (const d of devs) {
-    card.append(h('div', { class: 'mini' },
+    const e = entries.find(x => x.device === d.id);
+    const href = '#/devices/' + encodeURIComponent(d.id);
+    card.append(h('a', { class: 'mini', href: fcmTrouble(e) ? href + '?s=fcm' : href },
       h('span', { class: 'dot ' + (d.online ? 'ok' : ''), title: d.online ? '在线' : '离线' }),
       h('div', { class: 'mini-main' }, h('b', {}, d.name || d.id),
         h('small', {}, d.online ? `在线 · 已连接 ${dur(now - d.connected_since)}`
-          : lastSeen(d) ? `离线 · 最后在线 ${ago(lastSeen(d))}` : '离线 · 从未连接', d.client?.version ? ' · ' + versionLabel(d.client.version) : '')),
-      h('div', { class: 'mini-side' }, h('small', {}, d.pending ? '待送达' : '平均心跳'),
-        h('b', {}, d.pending ? `${d.pending} 条` : fmtInterval(d.avg_interval_ms)))));
+          : lastSeen(d) ? `离线 · 最后在线 ${ago(lastSeen(d))}` : '离线 · 从未连接', d.client?.version ? ' · ' + versionLabel(d.client.version) : ''),
+        fcm?.available && h('span', { class: 'mini-fcm' }, fcmBadge(e ? fcmState(e) : 'off'), e?.enabled ? h('small', {}, `代收 ${fmtNum(e.totals?.recv || 0)} 条`) : null)),
+      h('div', { class: 'mini-side' }, h('small', {}, apiPending(d) ? '待送达' : '平均心跳'),
+        h('b', {}, apiPending(d) ? `${apiPending(d)} 条` : fmtInterval(d.avg_interval_ms)))));
   }
   return card;
 }
+// Pushes still queued for a device, without relayed FCM (normal-priority ones wait for a heartbeat).
+const apiPending = d => Math.max(0, (d.pending || 0) - (d.pending_fcm || 0));
 function stateBadge(r, cancel) {
   if (r.recall_result === 'replaced') return badge('', 'minus', '已被替换');
   switch (r.state) {
@@ -1035,7 +1111,7 @@ async function recallPush(id, button) {
   }
 }
 function recentCard(items) {
-  return h('section', { class: 'card' }, cardHead('最近推送', null, h('a', { class: 'hint', href: '#/history' }, '全部记录')),
+  return h('section', { class: 'card' }, cardHead('最近推送', null, h('a', { class: 'hint', href: '#/history?source=api' }, '全部记录')),
     items.length ? historyFeed(items, false) : emptyHistory());
 }
 function emptyHistory() {
@@ -1043,13 +1119,13 @@ function emptyHistory() {
 }
 function historyFeed(items, allowRecall) {
   return h('div', { class: 'feed' }, items.map(r => {
-    const cancel = r.op === 'cancel';
+    const cancel = r.op === 'cancel', relayed = r.op === 'fcm';
     const name = r.pkg ? appName(r.pkg) : '未记录应用';
-    const details = [r.pkg, r.token && `来自 ${r.token}`, `${r.device} #${r.seq}`, r.state === 'failed' && r.result].filter(Boolean).join(' · ');
+    const details = [r.pkg, relayed ? 'FCM 代收' : r.token && `来自 ${r.token}`, `${r.device} #${r.seq}`, r.state === 'failed' && r.result].filter(Boolean).join(' · ');
     const canRecall = allowRecall && r.op === 'post' && r.id && !r.recall_result && ['delivered', 'pending'].includes(r.state);
     return h('div', { class: 'feed-item' },
       h('div', { class: 'feed-time', title: fmtFull(r.ts) }, fmtClock(r.ts), h('small', {}, dayLabel(r.ts))),
-      h('div', { class: 'feed-main' }, h('b', { class: r.pkg ? null : 'none' }, cancel ? '撤回 · ' + name : name),
+      h('div', { class: 'feed-main' }, h('b', { class: r.pkg ? null : 'none' }, cancel ? '撤回 · ' + name : name, relayed && h('span', { class: 'tag' }, 'FCM')),
         h('small', { title: details }, details)),
       h('div', { class: 'feed-actions' }, stateBadge(r, cancel), canRecall && btn('撤回', {
         kind: 'sm', title: '撤回这条推送在所有目标设备上的通知', onClick: e => recallPush(r.id, e.currentTarget),
@@ -1058,14 +1134,15 @@ function historyFeed(items, allowRecall) {
 }
 
 const historyStates = { delivered: '已送达', failed: '失败', pending: '等待送达', recalled: '已撤回', dropped: '未送达' };
+const historySources = { api: 'API 推送', fcm: 'FCM 代收' };
 function historyParams() {
   const input = new URLSearchParams(location.hash.split('?')[1]);
   const params = new URLSearchParams();
   const page = Number(input.get('page'));
   params.set('page', Number.isSafeInteger(page) && page > 0 ? page : 1);
-  for (const key of ['device', 'state', 'pkg']) {
+  for (const key of ['device', 'state', 'pkg', 'source']) {
     const value = input.get(key);
-    if (value && (key !== 'state' || Object.hasOwn(historyStates, value))) params.set(key, value);
+    if (value && (key !== 'state' || Object.hasOwn(historyStates, value)) && (key !== 'source' || Object.hasOwn(historySources, value))) params.set(key, value);
   }
   return params;
 }
@@ -1099,8 +1176,11 @@ function renderHistory() {
     return h('select', { 'aria-label': label, value: selected, onchange: e => go(1, key, e.target.value) },
       opt('', '全部' + label), choices.map(([v, text]) => opt(v, text)));
   }
-  const filtered = ['device', 'state', 'pkg'].some(k => params.has(k));
+  const filtered = ['device', 'state', 'pkg', 'source'].some(k => params.has(k));
+  const source = segmented([['', '全部'], ...Object.entries(historySources)], params.get('source') || '', v => go(1, 'source', v), '来源');
   return [h('section', { class: 'card' },
+    h('div', { class: 'history-source' }, source,
+      h('span', { class: 'field-hint' }, 'API 推送是你通过接口或后台发的；FCM 代收是服务器替手机收下、再转给应用的 Google 推送。')),
     h('div', { class: 'history-filters' },
       filter('device', '设备', devices.map(d => [d.id, d.name || d.id])),
       filter('state', '状态', Object.entries(historyStates)),
@@ -1125,7 +1205,7 @@ const accessErrors = {
   tls13_required: '这个地址不支持 TLS 1.3，手机无法连接。请在反代上开启 TLS 1.3。',
 };
 const fallbackNote = '未能连回本地址确认证书，按地址类型判断';
-function serverCard(s) {
+function serverCard(s, fcm) {
   const access = S.server.access;
   const address = access.error ? accessErrors[access.error]
     : access.tls === 'pinned' ? '直连，按公钥指纹校验' : '经反代，按公共证书校验';
@@ -1136,6 +1216,7 @@ function serverCard(s) {
       btn('复制', { kind: 'sm', icon: 'copy', onClick: () => copy(S.server.pin, '已复制公钥指纹') })),
     h('dt', {}, '证书指纹'), h('dd', {}, h('span', { class: 'fingerprint' }, S.server.cert_sha256),
       h('small', { class: 'fingerprint-hint' }, '直连时可与浏览器证书详情中的 SHA-256 指纹核对。')),
+    h('dt', {}, 'FCM 接管'), h('dd', {}, fcm?.available ? '已启用' : ['服务器未启用 ', h('button', { type: 'button', class: 'link-btn', onclick: showFCMSetup }, '如何启用')]),
     h('dt', {}, '已运行'), h('dd', { title: fmtFull(s.started_at) }, dur(Date.now() - s.started_at)),
     h('dt', {}, '接口限流'), h('dd', {}, `每个令牌 ${fmtNum(s.rate_limit_per_min)} 次/分钟`),
     h('dt', {}, '队列上限'), h('dd', {}, `每台设备 ${fmtNum(s.queue_limit)} 条`),
@@ -1359,7 +1440,7 @@ function niceMax(v) {
 function roundTop(x, y, w, hh, r) {
   return `M${x},${y + hh}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hh}Z`;
 }
-function chart24(series) {
+function chart24(series, labels = { total: '发送', empty: '最近 24 小时没有推送' }) {
   const rows = series.map(d => ({ t: d.t, sent: d.sent, removed: d.removed, ok: d.delivered, fail: d.failed, other: Math.max(0, d.sent - d.delivered - d.failed) }));
   const total = sum(rows.map(r => r.sent));
   const sw = cls => h('i', { class: 'sw ' + cls });
@@ -1368,10 +1449,12 @@ function chart24(series) {
   const table = h('details', { class: 'chart-table', open: S.tableOpen, ontoggle: e => { S.tableOpen = e.currentTarget.open; } },
     h('summary', {}, icon('chevron', 14), '查看数据表'),
     h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
-      h('thead', {}, h('tr', {}, ['时段', '发送', '已送达', '失败', '未确认', '发送前撤回'].map(t => h('th', { scope: 'col' }, t)))),
-      h('tbody', {}, rows.slice().reverse().map(r => h('tr', {}, h('td', {}, hourRange(r.t)), h('td', {}, r.sent), h('td', {}, r.ok), h('td', {}, r.fail), h('td', {}, r.other), h('td', {}, r.removed)))))));
+      h('thead', {}, h('tr', {}, (labels.single ? ['时段', labels.total] : ['时段', labels.total, '已送达', '失败', '未确认', '发送前撤回']).map(t => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, rows.slice().reverse().map(r => h('tr', {}, h('td', {}, hourRange(r.t)), h('td', {}, r.sent),
+        !labels.single && [h('td', {}, r.ok), h('td', {}, r.fail), h('td', {}, r.other), h('td', {}, r.removed)]))))));
   const wrap = h('div', { class: 'chart' },
-    h('div', { class: 'legend' }, h('span', {}, sw('sw-ok'), '已送达'), h('span', {}, sw('sw-fail'), '失败'), h('span', {}, sw('sw-other'), '未确认')),
+    labels.single ? h('div', { class: 'legend' }, h('span', {}, sw('sw-ok'), labels.total))
+      : h('div', { class: 'legend' }, h('span', {}, sw('sw-ok'), '已送达'), h('span', {}, sw('sw-fail'), '失败'), h('span', {}, sw('sw-other'), '未确认')),
     plot, tip, table);
   let active = -1, geo = null;
 
@@ -1382,7 +1465,7 @@ function chart24(series) {
     const top = niceMax(Math.max(0, ...rows.map(r => r.ok + r.fail + r.other)));
     const slot = pw / rows.length, bw = Math.min(24, Math.max(4, slot * 0.6));
     const y = v => T + ph - (v / top) * ph;
-    const svg = sv('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', tabindex: 0, 'aria-label': `最近 24 小时每小时的推送数量，共 ${total} 条。用左右方向键逐小时查看。` });
+    const svg = sv('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', tabindex: 0, 'aria-label': `最近 24 小时每小时的${labels.total}数量，共 ${total} 条。用左右方向键逐小时查看。` });
     const band = sv('rect', { class: 'band', y: T - 4, width: slot, height: ph + 4, rx: 6 });
     svg.append(band);
     for (const v of [0, top / 2, top]) {
@@ -1409,7 +1492,7 @@ function chart24(series) {
       hit.addEventListener('mouseenter', () => show(i));
       svg.append(hit);
     });
-    if (!total) svg.append(sv('text', { class: 'chart-empty', x: L + pw / 2, y: T + ph / 2, 'text-anchor': 'middle' }, '最近 24 小时没有推送'));
+    if (!total) svg.append(sv('text', { class: 'chart-empty', x: L + pw / 2, y: T + ph / 2, 'text-anchor': 'middle' }, labels.empty));
     svg.addEventListener('mouseleave', hide);
     svg.addEventListener('blur', hide);
     svg.addEventListener('focus', () => show(active < 0 ? rows.length - 1 : active));
@@ -1430,8 +1513,9 @@ function chart24(series) {
     const r = rows[i];
     geo.band.setAttribute('x', geo.L + i * geo.slot);
     geo.band.classList.add('on');
-    tip.replaceChildren(h('b', {}, hourRange(r.t)), tipRow('sw-ok', '已送达', r.ok), tipRow('sw-fail', '失败', r.fail), tipRow('sw-other', '未确认', r.other),
-      h('div', { class: 'tip-total' }, h('span', {}, '发送'), h('em', {}, fmtNum(r.sent))));
+    tip.replaceChildren(h('b', {}, hourRange(r.t)),
+      ...(labels.single ? [] : [tipRow('sw-ok', '已送达', r.ok), tipRow('sw-fail', '失败', r.fail), tipRow('sw-other', '未确认', r.other)]),
+      h('div', { class: 'tip-total' }, h('span', {}, labels.total), h('em', {}, fmtNum(r.sent))));
     tip.hidden = false;
     const sr = geo.svg.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
     const scale = sr.width / Number(geo.svg.getAttribute('width'));
@@ -1603,7 +1687,7 @@ function renderTokens() {
   out.push(h('section', { class: 'card' }, active.length ? h('div', { class: 'rows' }, active.map(tokenRow))
     : empty('tokens', '还没有可用的令牌', '新建一个令牌，给脚本或服务调用推送接口。', btn('新建令牌', { icon: 'plus', kind: 'primary', onClick: createToken }))));
   if (revoked.length) {
-    out.push(h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), `已作废的令牌（${revoked.length}）`),
+    out.push(h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), `已作废的令牌 · ${revoked.length}`),
       h('section', { class: 'card' }, h('div', { class: 'rows' }, revoked.map(tokenRow)))));
   }
   out.push(usageCard());
@@ -1766,16 +1850,19 @@ const DEV_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 const wsURL = () => `wss://${location.host}/ws`;
 function renderDevices() {
   const active = S.devices.filter(d => !d.revoked_at), revoked = S.devices.filter(d => d.revoked_at);
-  const out = [h('p', { class: 'page-intro' }, '每台手机用自己的设备令牌连接服务器。添加设备后，把生成的配置填到手机上的 XPush 里。')];
-  if (S.module) {
-    out.push(h('p', { class: 'page-intro muted' }, `安装包模板 ${S.module.version} · ${fmtBytes(S.module.bytes)} · 更新于 ${fmtDate(S.module.updated_at)}`,
-      S.module.public_update && [' · ', h('button', { type: 'button', class: 'link-btn', onclick: showUpgradePackage }, '下载升级包')]));
+  const out = [];
+  if (S.module === null) out.push(banner('warn', '服务器上还没有模块模板 ', h('code', {}, 'data/module.zip'), '，添加设备后只能手动填写配置。'));
+  const outdated = active.filter(canUpgrade);
+  if (outdated.length) {
+    out.push(h('div', { class: 'banner update-banner' }, icon('info'),
+      h('span', { class: 'update-banner-text' }, `${outdated.map(d => d.name || d.id).join('、')} 可以升级到 ${versionLabel(S.module.version)}`,
+        S.module.public_update ? '' : h('small', {}, '服务器没有开放升级包，在设备详情里重新生成安装包即可升级，会更换令牌')),
+      S.module.public_update && btn('获取升级包', { kind: 'sm primary', onClick: showUpgradePackage })));
   }
-  else if (S.module === null) out.push(banner('warn', '服务器上还没有模块模板（', h('code', {}, 'data/module.zip'), '），添加设备后只能手动填写配置。'));
   out.push(active.length ? h('div', { class: 'dev-grid' }, active.map(deviceCard))
     : h('section', { class: 'card' }, empty('devices', '还没有设备', '添加一台手机，它才能收到推送。', btn('添加设备', { icon: 'plus', kind: 'primary', onClick: addDevice }))));
   if (revoked.length) {
-    out.push(h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), `已作废的设备（${revoked.length}）`),
+    out.push(h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), `已作废的设备 · ${revoked.length}`),
       h('div', { class: 'dev-grid' }, revoked.map(deviceCard))));
   }
   return out;
@@ -1808,15 +1895,6 @@ function olderVersion(installed, available) {
   }
   return a.pre.length < b.pre.length;
 }
-function moduleVersion(client) {
-  if (!client?.version) return h('span', { class: 'muted', title: client ? null : '0.9.0 之前的版本不上报版本' }, '未知');
-  const available = S.module?.version;
-  if (!available || !olderVersion(client.version, available)) return versionLabel(client.version);
-  const label = '可升级到 ' + versionLabel(available);
-  return [versionLabel(client.version), S.module.public_update
-    ? h('button', { type: 'button', class: 'link-btn update-link upgrade-hint', title: '下载升级包，不会更换令牌', onclick: showUpgradePackage }, label)
-    : h('small', { class: 'upgrade-hint', title: '可以点“生成安装包”升级' }, label)];
-}
 function systemLabel(client) {
   const roots = { kernelsu: 'KernelSU', apatch: 'APatch', magisk: 'Magisk' };
   return [client.android && 'Android ' + client.android, Object.hasOwn(roots, client.root) && roots[client.root]]
@@ -1824,37 +1902,104 @@ function systemLabel(client) {
 }
 // Heartbeats alone miss a device that connected briefly; its client report also proves it was online.
 const lastSeen = d => Math.max(d.last_heartbeat || 0, d.client?.seen_at || 0);
+const canUpgrade = d => !!(d.client?.version && S.module && olderVersion(d.client.version, S.module.version));
+const deviceHref = id => '#/devices/' + encodeURIComponent(id);
+const modelLabel = c => c ? [c.brand, c.model].filter(Boolean).join(' ') : '';
+function connText(d) {
+  if (d.revoked_at) return `作废于 ${fmtTime(d.revoked_at)}`;
+  if (d.online) return `已连接 ${dur(Date.now() - d.connected_since)}`;
+  return lastSeen(d) ? `最后在线 ${ago(lastSeen(d))}` : '从未连接';
+}
+const onlineBadge = d => d.revoked_at ? badge('', 'ban', '已作废') : d.online ? badge('ok', 'check', '在线') : badge('warn', 'clock', '离线');
+// A device in the list: only what decides whether it needs attention. The whole card
+// opens the detail page, where everything else lives.
 function deviceCard(d) {
-  const now = Date.now();
-  const state = d.revoked_at ? badge('', 'ban', '已作废') : d.online ? badge('ok', 'check', '在线') : badge('warn', 'clock', '离线');
-  const conn = d.revoked_at ? `作废于 ${fmtTime(d.revoked_at)}`
-    : d.online ? `已连接 ${dur(now - d.connected_since)}` : lastSeen(d) ? `最后在线 ${ago(lastSeen(d))}` : '从未连接';
-  // FCM takeover is a per-device property; surface it here, not on a separate page.
-  const fcmShown = S.fcm?.available && !d.revoked_at;
-  const fcm = fcmShown ? (S.fcm.devices || []).find(x => x.device === d.id) : null;
+  const e = fcmEntry(d.id);
+  const lines = [['连接', connText(d)]];
+  if (!d.revoked_at) {
+    if (S.fcm?.available) lines.push(['FCM 接管', [fcmBadge(fcmState(e), false), e?.enabled ? h('small', {}, `24 小时代收 ${fmtNum(e.totals?.recv || 0)} 条`) : null]]);
+    lines.push(['模块', [d.client?.version ? versionLabel(d.client.version) : h('span', { class: 'muted' }, '未知'), canUpgrade(d) ? h('small', { class: 'upgrade-hint' }, '可升级') : null]]);
+    if (apiPending(d)) lines.push(['待送达', h('span', { class: 'warn-text' }, `${fmtNum(apiPending(d))} 条`)]);
+  }
   return h('section', { class: 'card dev' + (d.revoked_at ? ' dim' : '') },
     h('div', { class: 'dev-head' },
       h('div', { class: 'dev-icon' + (d.online ? ' on' : '') }, icon('devices', 22)),
-      h('div', { class: 'dev-title' }, h('b', {}, d.name || d.id), h('small', { class: 'mono' }, d.id)),
-      state),
-    h('dl', { class: 'kv' },
-      h('dt', {}, '连接'), h('dd', {}, conn),
-      fcmShown ? [h('dt', {}, 'FCM 接管'), h('dd', {}, fcm ? fcmBadge(fcm.mcs) : h('span', { class: 'muted' }, '未开启'))] : null,
-      h('dt', {}, '模块版本'), h('dd', {}, moduleVersion(d.client)),
-      d.client && [h('dt', {}, '机型'), h('dd', {}, [d.client.brand, d.client.model].filter(Boolean).join(' ') || '未知'),
-        h('dt', {}, '系统'), h('dd', {}, systemLabel(d.client))],
-      h('dt', {}, '24 小时心跳'), h('dd', {}, `${fmtNum(d.heartbeats_24h)} 次`),
-      h('dt', {}, '平均心跳间隔'), h('dd', {}, fmtInterval(d.avg_interval_ms)),
-      h('dt', {}, '待送达'), h('dd', {}, `${fmtNum(d.pending)} 条`),
-      h('dt', {}, '令牌'), h('dd', { class: 'mono' }, `${d.prefix}…`),
-      h('dt', {}, '添加于'), h('dd', {}, fmtDate(d.created_at))),
-    h('div', { class: 'dev-actions' },
-      h('a', { class: 'btn sm', href: '#/history?' + new URLSearchParams({ device: d.id }), title: '查看这台设备的推送记录' }, icon('history', 16), '记录'),
-      btn('改名', { kind: 'sm', icon: 'edit', onClick: () => renameDevice(d) }),
-      d.revoked_at ? btn('重新启用', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) })
-        : [S.module ? btn('生成安装包', { kind: 'sm', icon: 'download', onClick: () => resetDevice(d) }) : btn('重置令牌', { kind: 'sm', icon: 'rotate', onClick: () => resetDevice(d) }),
-          btn('作废', { kind: 'sm danger', onClick: () => revokeDevice(d) })]),
-    fcm ? fcmFold(d) : null);
+      h('div', { class: 'dev-title' }, h('a', { class: 'dev-link', href: deviceHref(d.id) }, d.name || d.id),
+        h('small', {}, h('span', { class: 'mono' }, d.id), modelLabel(d.client) ? ' · ' + modelLabel(d.client) : '')),
+      onlineBadge(d)),
+    h('dl', { class: 'kv dev-kv' }, lines.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+    h('span', { class: 'dev-more', 'aria-hidden': 'true' }, '查看详情', icon('chevron', 14)));
+}
+
+/* ---------------- device detail ---------------- */
+function renderDevice() {
+  const d = S.devices.find(x => x.id === S.deviceId);
+  const back = h('a', { class: 'back', href: '#/devices' }, icon('back', 16), '全部设备');
+  if (!d) return [back, h('section', { class: 'card' }, empty('devices', '找不到这台设备', '它可能已经被删除。', h('a', { class: 'btn', href: '#/devices' }, '返回设备列表')))];
+  document.title = `${d.name || d.id} · XPush 管理后台`;
+  const out = [back, deviceHero(d)];
+  if (d.revoked_at) out.push(revokedCard(d));
+  else out.push(metricsCard(d), fcmCard(d), deviceRecent(d), tokenCard(d), dangerCard(d));
+  if (hashParams().get('s') === 'fcm') setTimeout(() => $('fcm')?.scrollIntoView({ block: 'start' }), 0);
+  return out;
+}
+function deviceHero(d) {
+  const c = d.client;
+  const sub = [h('span', { class: 'mono' }, d.id), modelLabel(c), c && systemLabel(c), c?.version ? '模块 ' + versionLabel(c.version) : '模块版本未知']
+    .filter(Boolean).flatMap((x, i) => (i ? [' · ', x] : [x]));
+  return h('section', { class: 'card dev-hero' },
+    h('div', { class: 'dev-icon lg' + (d.online ? ' on' : '') }, icon('devices', 26)),
+    h('div', { class: 'dev-hero-main' },
+      h('div', { class: 'dev-hero-title' }, h('h2', {}, d.name || d.id), onlineBadge(d)),
+      h('div', { class: 'dev-hero-sub' }, sub),
+      !d.revoked_at && canUpgrade(d) && h('div', { class: 'dev-hero-upgrade' }, icon('info', 16),
+        h('span', {}, `模块可以升级到 ${versionLabel(S.module.version)}`, S.module.public_update ? '，不会更换令牌。' : '。服务器没有开放升级包，可在下方重新生成安装包升级，会更换令牌。'),
+        S.module.public_update && btn('升级模块', { kind: 'sm primary', icon: 'download', onClick: showUpgradePackage }))),
+    !d.revoked_at && h('div', { class: 'dev-hero-actions' },
+      btn('发测试推送', { kind: 'sm', icon: 'send', onClick: () => testSend(d) }),
+      btn('改名', { kind: 'sm', icon: 'edit', onClick: () => renameDevice(d) })));
+}
+function testSend(d) {
+  S.sendForm = { ...(S.sendForm || newSendForm()), device: d.id, more: true };
+  location.hash = '#/send';
+}
+function metricsCard(d) {
+  const metric = (label, value, note, href) => h(href ? 'a' : 'div', { class: 'metric', href }, h('small', {}, label), h('b', {}, value), note ? h('span', {}, note) : null);
+  const seen = lastSeen(d);
+  return h('section', { class: 'card metrics' },
+    d.online ? metric('在线时长', dur(Date.now() - d.connected_since), `${fmtTime(d.connected_since)} 连上`)
+      : metric('最后在线', seen ? ago(seen) : '从未连接', seen ? fmtTime(seen) : null),
+    metric('24 小时心跳', `${fmtNum(d.heartbeats_24h)} 次`),
+    metric('平均心跳间隔', fmtInterval(d.avg_interval_ms)),
+    metric('待送达', `${fmtNum(d.pending)} 条`,
+      !d.pending ? '没有积压' : d.pending_fcm ? `其中 FCM 代收 ${fmtNum(d.pending_fcm)} 条` : '查看记录',
+      d.pending ? '#/history?' + new URLSearchParams({ device: d.id, state: 'pending' }) : null));
+}
+function deviceRecent(d) {
+  const items = S.detail.recent;
+  return h('section', { class: 'card' }, cardHead('最近推送', null, h('a', { class: 'hint', href: '#/history?' + new URLSearchParams({ device: d.id }) }, '全部记录')),
+    items.length ? historyFeed(items, false) : h('div', { class: 'card-body' }, h('p', { class: 'muted' }, '这台设备最近没有推送记录。')));
+}
+function tokenCard(d) {
+  return h('section', { class: 'card' }, cardHead('令牌与安装包'),
+    h('div', { class: 'card-body stack' },
+      h('dl', { class: 'kv' }, h('dt', {}, '设备令牌'), h('dd', { class: 'mono' }, `${d.prefix}…`), h('dt', {}, '添加于'), h('dd', {}, fmtDate(d.created_at))),
+      h('p', { class: 'field-hint' }, S.module
+        ? '换手机、令牌泄露或手机上的配置丢了时，重新生成令牌和安装包：旧令牌立即失效，手机断开，装上新安装包后恢复。日常升级模块用升级包，不会更换令牌。'
+        : '换手机或令牌泄露时重置令牌：旧令牌立即失效，手机断开，填入新令牌后恢复。'),
+      h('div', { class: 'form-actions' }, btn(S.module ? '重置令牌并生成安装包' : '重置令牌', { icon: 'rotate', onClick: () => resetDevice(d) }))));
+}
+function dangerCard(d) {
+  return h('section', { class: 'card' }, cardHead('作废设备'),
+    h('div', { class: 'card-body stack' },
+      h('p', { class: 'field-hint' }, '作废后手机立即断开，待送达的消息被删除，服务器上的 FCM 凭据和规则也一并清除。以后可以重新启用，会生成新令牌。'),
+      h('div', { class: 'form-actions' }, btn('作废这台设备', { kind: 'danger', icon: 'ban', onClick: () => revokeDevice(d) }))));
+}
+function revokedCard(d) {
+  return h('section', { class: 'card' }, h('div', { class: 'card-body stack' },
+    h('p', { class: 'confirm-text' }, `这台设备已于 ${fmtTime(d.revoked_at)} 作废。重新启用会生成新的设备令牌${S.module ? '和安装包' : ''}。`),
+    h('div', { class: 'form-actions' }, btn('重新启用', { kind: 'primary', icon: 'rotate', onClick: () => resetDevice(d) }),
+      h('a', { class: 'btn', href: '#/history?' + new URLSearchParams({ device: d.id }) }, icon('history', 16), '推送记录'))));
 }
 function phoneConfig(token, pin) {
   const lines = [`server = "${wsURL()}"`, `token = "${token}"`];
@@ -1884,7 +2029,7 @@ function packagePanel(pkg, access) {
       h('p', {}, access.tls === 'pinned' ? '直连：已写入服务器公钥指纹' : '经反代：使用公共证书'),
       !access.checked && h('p', { class: 'field-hint' }, fallbackNote),
       h('ol', { class: 'steps' },
-        h('li', {}, '用手机扫二维码下载安装包', pkg.version ? `（${pkg.version}）` : '', '；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
+        h('li', {}, '用手机扫二维码下载安装包', pkg.version ? `，版本 ${pkg.version}` : '', '；如果正在用手机看这个页面，直接点下面的“在这台设备上下载”。'),
         h('li', {}, '打开 KernelSU 管理器 → 模块 → 从本地安装，选中刚下载的 zip。'),
         h('li', {}, '首次安装的手机重启后开始推送；已经装过 XPush 的手机装完立即改用新令牌。')),
       pkg.update_json ? h('p', { class: 'field-hint' }, AUTO_UPDATE_NOTE)
@@ -1985,112 +2130,168 @@ function revokeDevice(d) {
   });
 }
 
-/* ---------------- FCM takeover (per-device, on the devices page) ---------------- */
-const FCM_BADGE = {
-  connected: () => badge('ok', 'check', '已连接'),
-  connecting: () => badge('', 'clock', '连接中'),
-  stopped: () => badge('', 'minus', '已停用'),
-  auth_failed: () => badge('warn', 'alert', '凭据失效'),
-  error: () => badge('warn', 'alert', '连接出错'),
+/* ---------------- FCM takeover ---------------- */
+// The server signs in to Google's push service as the phone and relays what arrives.
+// It is switched on from the phone (only the phone can read its Google credentials);
+// here it is watched, paused, resumed and tuned per app.
+const fcmEntry = id => (S.fcm?.available ? (S.fcm.devices || []).find(x => x.device === id) || null : null);
+const fcmTrouble = e => !!e?.enabled && ['error', 'auth_failed'].includes(e.mcs);
+function fcmState(e) {
+  if (!e) return 'off';
+  if (!e.enabled) return 'paused';
+  return { connected: 'running', error: 'error', auth_failed: 'auth_failed' }[e.mcs] || 'connecting';
+}
+const FCM_STATES = {
+  running: ['ok', 'check', '运行中'], connecting: ['', 'clock', '连接中'], error: ['warn', 'alert', '连接出错'],
+  auth_failed: ['bad', 'alert', '凭据失效'], paused: ['', 'minus', '已暂停'], off: ['', 'minus', '未开启'], unavailable: ['', 'minus', '服务器未启用'],
 };
-const fcmBadge = s => (FCM_BADGE[s] || (() => badge('', 'info', s || '未知')))();
-function fcmStateText(detail) {
-  return { connected: '已连上 Google 推送（MCS）', connecting: '正在连接…',
-    auth_failed: '凭据已失效，需要设备重新上报', error: '连接出错' }[detail.mcs] || '已停用';
+function fcmBadge(st, prefix = true) {
+  const [tone, ic, text] = FCM_STATES[st];
+  return badge(tone, ic, prefix ? 'FCM ' + text : text);
 }
+// Per-app rule: drop, by priority (default: high now, normal with the next heartbeat), or all at once.
+const FCM_RULES = [
+  ['off', '不转发', '服务器收到后直接丢弃'],
+  ['auto', '按优先级', '高优先级立即送达，普通优先级随下次心跳送达'],
+  ['all', '全部立即', '每条都立即唤醒手机送达，更费电'],
+];
+const ruleOf = a => (!a ? 'auto' : !a.allowed ? 'off' : a.all_priorities ? 'all' : 'auto');
+const FCM_SUGGEST = ['com.google.android.gm', 'com.discord', 'com.twitter.android', 'com.whatsapp', 'org.telegram.messenger',
+  'com.azure.authenticator', 'com.paypal.android.p2pmobile', 'com.openai.chatgpt'];
+const fcmPath = (d, action) => 'fcm/' + encodeURIComponent(d.id) + (action ? '/' + action : '');
 
-// One device's FCM takeover management, folded into its device card. Opening it
-// lazily loads the connection detail, per-app stats and relay rules.
-function fcmFold(d) {
-  const body = h('div', {});
-  let loaded = false, busy = false;
-  async function refresh() {
-    body.replaceChildren(h('p', { class: 'muted' }, '加载中…'));
-    try {
-      const detail = await api('GET', 'fcm/' + encodeURIComponent(d.id));
-      S.fcmDetail[d.id] = detail; loaded = true;
-      body.replaceChildren(fcmManageBody(d, detail, setAllow));
-    } catch (e) {
-      loaded = false;
-      body.replaceChildren(h('p', { class: 'error-state' }, errText(e), ' ', btn('重试', { kind: 'sm', onClick: refresh })));
+function fcmCard(d) {
+  const e = fcmEntry(d.id), st = S.fcm?.available ? fcmState(e) : 'unavailable';
+  const body = h('div', { class: 'card-body stack' });
+  const card = h('section', { class: 'card fcm', id: 'fcm' }, cardHead('FCM 接管', null, fcmBadge(st, false)), body);
+  if (st === 'unavailable') {
+    body.append(h('p', { class: 'confirm-text' }, 'FCM 接管让服务器替手机接收 Google 推送再转回手机，解决国内收不到 Gmail 等境外应用通知的问题。这台服务器还没有启用它。'), fcmSetupSteps());
+    return card;
+  }
+  if (st === 'off') {
+    if (d.fcm_capable === false) {
+      body.append(banner('warn', '这台手机上的模块版本不支持 FCM 接管，请先升级模块。'),
+        S.module?.public_update && h('div', { class: 'form-actions' }, btn('升级模块', { kind: 'primary', icon: 'download', onClick: showUpgradePackage })));
+      return card;
     }
+    body.append(h('p', { class: 'confirm-text' }, '这台手机还没有开启。开启要在手机上操作，因为要读取手机本机的 Google 凭据：'),
+      h('ol', { class: 'steps' },
+        h('li', {}, '在手机上打开 root 管理器 → 模块 → XPush → WebUI。'),
+        h('li', {}, '点首页的“FCM 接管”卡片，再点“开启接管”。'),
+        h('li', {}, '回到这里就能看到连接状态和每个应用的代收情况。')));
+    return card;
   }
-  // Lock all buttons for the whole submit→reload cycle so a double click cannot
-  // resubmit stale state or let an older GET overwrite the fresh table.
-  async function setAllow(pkg, allowed, allPriorities) {
-    if (busy) return;
-    busy = true;
-    for (const b of body.querySelectorAll('button')) b.disabled = true;
-    try {
-      await api('POST', 'fcm/' + encodeURIComponent(d.id) + '/allow', { pkg, allowed, all_priorities: allPriorities });
-      toast('规则已更新');
-      await refresh();
-    } catch (e) {
-      toast(errText(e), 'bad');
-      for (const b of body.querySelectorAll('button')) b.disabled = false;
-    } finally { busy = false; }
-  }
-  const fold = h('details', { class: 'fold' }, h('summary', {}, icon('chevron', 14), 'FCM 接管管理'), body);
-  fold.addEventListener('toggle', () => { if (fold.open && !loaded) refresh(); });
-  return fold;
+  const t = e.totals || {};
+  const text = {
+    running: `已连接 Google 推送，最近一次连上是 ${ago(e.last_connect)}。`,
+    connecting: '正在连接 Google 推送…',
+    error: '暂时连不上 Google 推送，服务器会自动重试。',
+    auth_failed: 'Google 不再认可服务器上保存的凭据，服务器已停止重试。请在手机的 XPush WebUI 里点“重新同步凭据”。',
+    paused: '已暂停：服务器断开了 Google 推送连接，凭据和下面的规则都还在，随时可以恢复。',
+  }[st];
+  body.append(h('p', { class: 'confirm-text' }, text));
+  if (st === 'error' && e.last_error) body.append(h('p', { class: 'field-hint' }, '错误信息：', h('code', {}, e.last_error)));
+  if (e.enabled && !d.online) body.append(banner('', '手机现在离线。服务器仍在代收，手机上线后补发。'));
+  const stat = (label, n, tone) => h('div', { class: 'fcm-stat' + (n && tone ? ' ' + tone : '') }, h('b', {}, fmtNum(n || 0)), h('small', {}, label));
+  body.append(h('div', { class: 'fcm-stats', title: '最近 24 小时' },
+    stat('24 小时代收', t.recv), stat('已送达', t.delivered), stat('送达失败', t.failed, 'bad'), stat('没有转发', t.filtered)));
+  body.append(h('div', { class: 'form-actions' }, e.enabled
+    ? [btn('暂停接管', { icon: 'ban', onClick: () => fcmPause(d) }),
+      ['error', 'connecting'].includes(st) && btn('立即重连', { icon: 'refresh', onClick: e2 => fcmAction(d, 'reconnect', '正在重连', e2.currentTarget) })]
+    : btn('恢复接管', { kind: 'primary', icon: 'rotate', onClick: e2 => fcmAction(d, 'enable', '已恢复接管', e2.currentTarget) })));
+  if (S.detail.fcm) body.append(fcmRules(d, S.detail.fcm));
+  body.append(h('div', { class: 'fcm-foot' },
+    h('span', { class: 'field-hint' }, `凭据尾号 ${e.android_last4 || '????'}，加密保存在服务器上。`),
+    btn('清除凭据', { kind: 'sm danger', icon: 'trash', onClick: () => fcmDelete(d) })));
+  return card;
 }
-
-function fcmManageBody(d, detail, setAllow) {
-  const kids = [h('dl', { class: 'kv' },
-    h('dt', {}, '连接状态'), h('dd', {}, fcmStateText(detail)),
-    h('dt', {}, 'Android ID'), h('dd', { class: 'mono' }, '…' + (detail.android_last4 || '????')),
-    h('dt', {}, '最近连接'), h('dd', {}, detail.last_connect ? ago(detail.last_connect) : '从未'),
-    h('dt', {}, '最近签到'), h('dd', {}, detail.last_checkin ? ago(detail.last_checkin) : '—'))];
-  if (detail.last_error && detail.mcs !== 'connected') kids.push(banner('warn', '最近错误：', h('code', {}, detail.last_error)));
-  kids.push(h('div', { class: 'dev-actions' },
-    btn('重连', { kind: 'sm', icon: 'refresh', onClick: () => fcmAction(d, 'reconnect', '已触发重连') }),
-    btn('停用', { kind: 'sm', icon: 'ban', onClick: () => fcmDisable(d) }),
-    btn('删除', { kind: 'sm danger', icon: 'trash', onClick: () => fcmDelete(d) })));
-  kids.push(fcmRules(detail, setAllow));
-  return h('div', { class: 'stack' }, ...kids);
-}
-
-function fcmRules(detail, setAllow) {
-  const stats = detail.stats || [], allow = detail.allow || [];
-  const allowMap = new Map(allow.map(a => [a.pkg, a]));
-  const statMap = new Map(stats.map(s => [s.pkg, s]));
-  const pkgs = [...new Set([...stats.map(s => s.pkg), ...allow.map(a => a.pkg)])];
-  if (!pkgs.length) return h('p', { class: 'muted' }, '最近 24 小时还没有转发记录。默认转发所有非系统应用的消息，只过滤明确标为普通（normal）优先级的。');
+function fcmRules(d, det) {
+  const stats = det.stats || [], allow = det.allow || [];
+  const allowMap = new Map(allow.map(a => [a.pkg, a])), statMap = new Map(stats.map(x => [x.pkg, x]));
+  const pkgs = [...new Set([...stats.map(x => x.pkg), ...allow.map(a => a.pkg)])];
   const rows = pkgs.map(pkg => {
-    const s = statMap.get(pkg), a = allowMap.get(pkg);
-    const blocked = !!a && !a.allowed, allPri = !!a && a.all_priorities;
-    return h('tr', {},
-      h('td', { class: 'mono' }, pkg),
-      h('td', {}, String(s?.recv ?? 0)),
-      h('td', {}, String(s?.filtered ?? 0)),
-      h('td', {}, blocked ? badge('warn', 'ban', '已停') : allPri ? badge('ok', 'bell', '全优先级') : badge('ok', 'check', '转发中')),
-      h('td', { class: 'row-actions' },
-        btn(blocked ? '恢复转发' : '停止转发', { kind: 'sm' + (blocked ? '' : ' danger'), onClick: () => setAllow(pkg, blocked, allPri) }),
-        blocked ? null : btn(allPri ? '过滤普通优先级' : '全部优先级', { kind: 'sm', onClick: () => setAllow(pkg, true, !allPri) })));
+    const x = statMap.get(pkg) || {};
+    const counts = [x.recv && `代收 ${fmtNum(x.recv)}`, x.failed && `失败 ${fmtNum(x.failed)}`, x.filtered && `没有转发 ${fmtNum(x.filtered)}`].filter(Boolean).join(' · ');
+    return h('div', { class: 'rule' },
+      h('div', { class: 'rule-app' }, h('b', {}, appName(pkg)), h('small', { class: 'mono' }, pkg)),
+      h('div', { class: 'rule-count' + (x.failed ? ' bad' : '') }, counts || '最近 24 小时没有消息'),
+      segmented(FCM_RULES, ruleOf(allowMap.get(pkg)), (v, b) => setRule(d, pkg, v, b), appName(pkg) + '的转发规则'));
   });
-  return h('div', {},
-    h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
-      h('thead', {}, h('tr', {}, ['应用', '已转发', '已过滤', '状态', ''].map(t => h('th', { scope: 'col' }, t)))),
-      h('tbody', {}, rows))),
-    h('p', { class: 'field-hint' }, '默认转发所有非系统应用的消息，只过滤明确标为普通（normal）优先级的。“停止转发”把应用加入黑名单；“全部优先级”连普通优先级也转发，更费电。'));
+  return h('div', { class: 'stack rules-wrap' },
+    h('div', { class: 'rules-head' }, h('h3', {}, '按应用转发'), btn('添加应用', { kind: 'sm', icon: 'plus', onClick: () => addRule(d) })),
+    h('p', { class: 'field-hint' }, '默认按优先级：高优先级的推送立即送到手机；普通优先级的不单独唤醒手机，等下次心跳时一起送，最多晚几十分钟。哪个应用的通知总是来得慢，就切到“全部立即”。系统组件的消息不转发。'),
+    rows.length ? h('div', { class: 'rules' }, rows)
+      : h('p', { class: 'muted' }, '最近 24 小时还没有收到 FCM 消息。所有应用默认按优先级转发，也可以先给某个应用设好规则。'));
 }
-
-async function fcmAction(d, action, okMsg) {
-  try { await api('POST', 'fcm/' + encodeURIComponent(d.id) + '/' + action); toast(okMsg); reload(loadDevices); }
+async function setRule(d, pkg, rule, button) {
+  const group = [...button.parentElement.children];
+  group.forEach(b => { b.disabled = true; });
+  try {
+    await api('POST', fcmPath(d, 'allow'), { pkg, allowed: rule !== 'off', all_priorities: rule === 'all' });
+    toast(`${appName(pkg)}：${FCM_RULES.find(r => r[0] === rule)[1]}`);
+    await reload(loadDevice);
+  } catch (e) {
+    toast(errText(e), 'bad');
+    group.forEach(b => { b.disabled = false; });
+  }
+}
+function addRule(d) {
+  const pkg = h('input', { type: 'text', class: 'mono', required: true, placeholder: 'com.google.android.gm', autocomplete: 'off', spellcheck: 'false' });
+  let rule = 'all';
+  const ruleBox = h('div', {});
+  const drawRule = () => ruleBox.replaceChildren(segmented(FCM_RULES, rule, v => { rule = v; drawRule(); }, '转发规则'));
+  drawRule();
+  openDialog({
+    title: '添加应用规则',
+    body: h('div', { class: 'stack' },
+      field('应用包名', pkg, '还没推送过消息的应用也可以先设好。'),
+      h('div', { class: 'chips' }, FCM_SUGGEST.map(p => h('button', { type: 'button', class: 'chip', title: p, onclick: () => { pkg.value = p; } }, APPS[p] || p))),
+      field('转发规则', ruleBox, '不转发：服务器收到后直接丢弃。按优先级：高优先级立即送达，普通优先级随下次心跳送达。全部立即：每条都立即唤醒手机，更费电。')),
+    actions: [{ label: '取消' }, {
+      label: '保存', primary: true, onClick: async () => {
+        const p = pkg.value.trim();
+        if (!PKG_RE.test(p)) throw new Error(ERR.invalid_to);
+        await api('POST', fcmPath(d, 'allow'), { pkg: p, allowed: rule !== 'off', all_priorities: rule === 'all' });
+        toast('规则已保存');
+        reload(loadDevice);
+      },
+    }],
+  });
+  setTimeout(() => pkg.focus(), 0);
+}
+async function fcmAction(d, action, okMsg, button) {
+  if (button) setBusy(button, true);
+  try { await api('POST', fcmPath(d, action)); toast(okMsg); await reload(loadDevice); }
   catch (e) { toast(errText(e), 'bad'); }
+  finally { if (button) setBusy(button, false); }
 }
-function fcmDisable(d) {
+function fcmPause(d) {
   confirmDialog({
-    title: '停用接管', ok: '停用',
-    text: ['停用“', strong(d.name || d.id), '”的 FCM 接管后，服务器会断开它的 Google 推送连接；凭据和规则保留，设备可以在手机模块网页里重新开启。'],
-    onOk: async () => { await api('POST', 'fcm/' + encodeURIComponent(d.id) + '/disable'); toast('已停用'); reload(loadDevices); },
+    title: '暂停 FCM 接管', ok: '暂停', danger: false,
+    text: ['暂停后服务器断开“', strong(d.name || d.id), '”的 Google 推送连接，这台手机暂时收不到经服务器代收的推送。凭据和规则会保留，随时可以在这里或手机上恢复。'],
+    onOk: async () => { await api('POST', fcmPath(d, 'disable')); toast('已暂停接管'); reload(loadDevice); },
   });
 }
 function fcmDelete(d) {
   confirmDialog({
-    title: '删除接管数据', ok: '删除',
-    text: ['删除“', strong(d.name || d.id), '”的全部 FCM 数据：加密凭据、转发规则、统计和待转发队列都会清除。设备需要重新开启接管并重新上报凭据。'],
-    onOk: async () => { await api('DELETE', 'fcm/' + encodeURIComponent(d.id)); delete S.fcmDetail[d.id]; toast('已删除'); reload(loadDevices); },
+    title: '清除 FCM 凭据', ok: '清除',
+    text: ['清除“', strong(d.name || d.id), '”在服务器上的 Google 凭据、转发规则、统计和还没送出的 FCM 消息。之后要在手机上重新开启接管。'],
+    onOk: async () => { await api('DELETE', fcmPath(d)); toast('已清除'); reload(loadDevice); },
+  });
+}
+function fcmSetupSteps() {
+  return h('div', { class: 'stack' },
+    h('ol', { class: 'steps' },
+      h('li', {}, '在服务器上生成一个密钥，用来加密保存各手机的 Google 凭据：', codeBox('openssl rand -hex 32')),
+      h('li', {}, '在 docker-compose.yml 所在目录的 .env 文件里加一行 ', h('code', {}, 'XPUSH_FCM_KEY=刚才生成的密钥'), '，然后运行：', codeBox('docker compose up -d')),
+      h('li', {}, '密钥请妥善保管，不要更换：换了以后已保存的凭据就解不开，各手机要重新开启。')),
+    h('p', { class: 'field-hint' }, '完整说明见', h('a', { href: usageDocsUrl().replace(/#.*$/, '#fcm-接管'), target: '_blank', rel: 'noopener noreferrer' }, '使用说明'), '。'));
+}
+function showFCMSetup() {
+  openDialog({
+    title: '启用 FCM 接管', wide: true,
+    body: [h('p', { class: 'confirm-text' }, 'FCM 接管让服务器替手机接收 Google 推送再转回手机，解决国内收不到 Gmail 等境外应用通知的问题。启用后，每台手机在自己的 XPush WebUI 里开启。'), fcmSetupSteps()],
+    actions: [{ label: '知道了', primary: true }],
   });
 }
 
@@ -2123,11 +2324,12 @@ function curlFor(f) {
   const json = JSON.stringify(sendPayload({ ...f, to: f.to || DEFAULT_PKG, title: f.title || '标题' }, false)).replace(/'/g, `'\\''`);
   return `curl ${curlEndpoint()} \\\n  -H 'Authorization: Bearer <API_TOKEN>' \\\n  -H 'Content-Type: application/json' \\\n  -d '${json}'`;
 }
+const newSendForm = () => ({
+  to: DEFAULT_PKG, title: '测试通知', body: '来自 XPush 管理后台的测试推送', link: '', device: '', importance: '',
+  channel: '', collapse_id: '', icon: '', small_icon: '', ttl: '', user_id: '0', more: false,
+});
 function renderSend() {
-  const f = S.sendForm || (S.sendForm = {
-    to: DEFAULT_PKG, title: '测试通知', body: '来自 XPush 管理后台的测试推送', link: '', device: '', importance: '',
-    channel: '', collapse_id: '', icon: '', small_icon: '', ttl: '', user_id: '0', more: false,
-  });
+  const f = S.sendForm || (S.sendForm = newSendForm());
   const devs = S.devices.filter(d => !d.revoked_at);
   if (f.device && !devs.some(d => d.id === f.device)) f.device = '';
   for (const k of ['icon', 'small_icon']) if (f[k] && !S.icons.some(i => i.name === f[k])) f[k] = '';
@@ -2148,7 +2350,7 @@ function renderSend() {
   const title = bind('title', h('input', { type: 'text', maxlength: 256, required: true }));
   const body = bind('body', h('textarea', { rows: 3, maxlength: 4096 }));
   const link = bind('link', h('input', { type: 'text', maxlength: 2048, placeholder: '例如 tg://resolve?domain=telegram，留空打开应用首页', spellcheck: 'false' }));
-  const device = bind('device', h('select', {}, opt('', '全部设备'), devs.map(d => opt(d.id, d.name ? `${d.name}（${d.id}）` : d.id))));
+  const device = bind('device', h('select', {}, opt('', '全部设备'), devs.map(d => opt(d.id, d.name ? `${d.name} · ${d.id}` : d.id))));
   const importance = bind('importance', h('select', {}, opt('', '高：弹出横幅'), opt('default', '中：不弹出'), opt('low', '低：静默')));
   const channel = bind('channel', h('input', { type: 'text', maxlength: 40, placeholder: '推送' }));
   const collapse = bind('collapse_id', h('input', { type: 'text', maxlength: 64, class: 'mono', placeholder: '例如 cpu-alert', spellcheck: 'false' }));
@@ -2257,8 +2459,21 @@ function renderSend() {
       h('section', { class: 'card' }, cardHead('通知预览', '示意，实际样式取决于手机'), h('div', { class: 'card-body notif-wrap' }, preview)),
       resultCard,
       h('section', { class: 'card' }, cardHead('用命令行发送'), h('div', { class: 'card-body stack' }, curl,
-        h('span', { class: 'field-hint' }, '把 ', h('code', {}, '<API_TOKEN>'), ' 换成“令牌”页里创建的令牌。', curlHint()))),
+        h('span', { class: 'field-hint' }, '把 ', h('code', {}, '<API_TOKEN>'), ' 换成“接入”页里创建的令牌。', curlHint()))),
       pkgList));
+}
+
+/* ---------------- access: API tokens + notification icons ---------------- */
+function accessTab() {
+  if (/^#\/icons/.test(location.hash)) return 'icons';
+  return hashParams().get('tab') === 'icons' ? 'icons' : 'tokens';
+}
+function renderAccess() {
+  const tab = accessTab();
+  const tabs = h('nav', { class: 'tabs', 'aria-label': '接入' },
+    [['tokens', 'API 令牌', S.tokens.filter(t => !t.revoked_at).length], ['icons', '通知图标', S.icons.length]].map(([k, label, n]) =>
+      h('a', { href: '#/access?tab=' + k, class: k === tab ? 'active' : null, 'aria-current': k === tab ? 'page' : null }, label, h('small', {}, fmtNum(n)))));
+  return [tabs, ...[tab === 'tokens' ? renderTokens() : renderIcons()].flat()];
 }
 
 /* ---------------- icons ---------------- */
