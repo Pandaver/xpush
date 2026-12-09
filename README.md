@@ -141,7 +141,7 @@ docker compose logs xpush | grep -E "listening|setup_token"
 
 ## 发送推送
 
-先在后台“令牌”页为脚本创建 API 令牌，创建时保存完整值。然后：
+先在后台“接入”页为脚本创建 API 令牌，创建时保存完整值。然后：
 
 ```sh
 curl https://<服务器IP>:8443/api/send \

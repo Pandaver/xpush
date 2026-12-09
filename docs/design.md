@@ -245,11 +245,11 @@ log_level = "info"
 
 - **凭据**：手机开启时，xpushd 读本机 GMS 的 checkin 凭据——android_id（`dumpsys` 的 GcmService DeviceID）和 security_token（`CheckinService.xml`）——通过 WebSocket 上报服务器。服务器用 `XPUSH_FCM_KEY`（32 字节，AES-256-GCM）加密后存库，AAD 绑定设备名与 android_id。密钥只走环境变量，不写配置文件、不入库；换密钥会导致已存凭据无法解密。
 - **接收**：服务器 `internal/fcm` 是手写的 MCS 客户端（proto2 wire 自行编解码，不引第三方 protobuf）。以 `AuthService=ANDROID_ID`、`UseRMQ2` 登录 `mtalk.google.com:5228`，收 `DataMessageStanza`，用累计/选择确认（SelectiveAck）回执，心跳保活。每设备一条连接、一个 worker，断线退避重连；凭据失效（`auth_failed`）熔断，等设备重新上报。
-- **过滤与转发**：`category`（目标包）命中系统包（android、gms、gsf）直接丢弃；其余默认转发，只过滤明确标为普通（normal）优先级的消息。可按包设黑名单或放开全部优先级（`fcm_allow` 表，默认“转发、过滤 normal”）。转发的消息以 `op=fcm` 入队，与普通推送（`op=post`）分开限额、分开去重（按 `persistent_id`）。
+- **过滤与转发**：`category`（目标包）命中系统包（android、gms、gsf）直接丢弃；其余默认转发。转发的消息以 `op=fcm` 入队，与普通推送（`op=post`）分开限额、分开去重（按 `persistent_id`）。高优先级消息入队后立即唤醒设备会话；普通（normal）优先级的入队但不唤醒，由设备下一次心跳 `p` 顺带唤醒投递循环一起送出，和 Android 在 Doze 下推迟 normal 消息的做法一致，不额外唤醒射频。按包规则在 `fcm_allow` 表：不转发（直接确认丢弃，计入 filtered）、按优先级（默认）、全部立即（normal 也立即唤醒）。
 - **注入**：手机 xpushd 收到 `op=fcm` 消息，用 app_process 以 uid 0 拉起 `xpush.Injector`，向目标包的 `FirebaseInstanceIdReceiver`（或首个匹配的接收器）发 `c2dm` 广播。广播带 `BroadcastOptions` 的临时白名单（`setTemporaryAppAllowlist` 15 s、FGS_ALLOWED、REASON_PUSH_MESSAGING）加 `FLAG_RECEIVER_FOREGROUND`，解除 Doze 对被唤醒应用的网络与前台服务限制；root 满足接收器的 `c2dm.permission.SEND`。注入失败走 `op=fcm` 专用的短退避，不走普通推送的长退避。
 - **能力协商**：hello 握手用 `caps:["fcm"]` 互相声明；只有双方都支持时服务器才下发 `op=fcm`、手机才上报凭据，旧服务端/旧模块不受影响。
-- **数据库**（迁移版本 7）：`queue` 加 `op` 列；新增 `fcm_devices`（每设备凭据与开关）、`fcm_allow`（按包规则）、`fcm_stats`（按包按小时的收到/送达/失败/过滤计数）、`fcm_persistent_ids`（去重）。
-- **后台与设备端**：管理后台的**设备页**每台设备卡片显示 FCM 接管状态，展开可看按应用的转发统计并重连、停用、删除、按包改规则。设备在手机模块网页里自行开启或关闭，并能看到服务器回报的连接状态。
+- **数据库**（迁移版本 7）：`queue` 加 `op` 列；新增 `fcm_devices`（每设备凭据与开关）、`fcm_allow`（按包规则）、`fcm_stats`（按包按小时的收到/送达/失败/过滤计数，送达和失败在设备确认 `op=fcm` 消息时累加）、`fcm_persistent_ids`（去重）。FCM 消息也写入 `history`（`op=fcm`），概览统计、图表和最近推送只算 `op<>'fcm'` 的 API 推送，记录接口用 `source=api|fcm` 区分。
+- **后台与设备端**：管理后台的设备列表显示每台设备的接管状态，设备详情 `#/devices/<id>` 里管理连接、按应用规则、暂停、恢复和清除凭据；概览的“设备与 FCM”卡汇总状态和 24 小时代收量。接管只能在手机模块网页开启：首页的 FCM 卡片显示状态，点开的面板里开启、暂停、恢复、重新同步凭据，并列出服务器回报的按应用 24 小时统计。服务器在 hello_ok 之后紧接着下发一次 `fcm_status_res`，仍在握手这次往返里，不是空闲时主动发包；状态帧带按应用统计，最多 60 个应用，另给 24 小时总数，整帧超过 64 KiB 时去掉按应用明细。手机发的 FCM 控制帧带 `id`，服务器的 `fcm_status_res` 原样带回，并在 hello_ok 的 caps 里声明 `fcm_id`；守护进程据此认领自己那次操作的结果，最近几条带 id 的回包都留着，不会被后到的帧盖掉；同一时间只处理一个改变接管状态的命令。“重新同步凭据”发的 `fcm_creds` 带 `refresh:true`，只在接管仍开启时接受，否则回 `not_enabled`；“恢复接管”带 `resume:true`，只在服务器还留着凭据时接受，被清除后回 `no_creds`。两者都不会在后台清除凭据后把接管重新开起来，只有带隐私确认的首次开启能新建凭据。跳过不支持 FCM 的会话时，服务器把该行的下发标记清零，之后被更高序号的确认带过时记为 `fcm_unsupported`。`xpushd status` 附带缓存的接管状态，`fcm_*` 控制命令最多等 3 秒服务器回包再返回。
 
 ## 7. 验收标准
 
@@ -263,5 +263,5 @@ log_level = "info"
 
 ## 8. 暂不做
 
-- `priority=normal`（攒到心跳时下发）：与累计确认有冲突，v1 去掉，所有消息立即下发。
+- API 推送的 `priority=normal`：v1 不做，API 推送一律立即下发。FCM 代收的普通优先级消息已经按这种方式处理（见第 6 节）：入队不唤醒，随下次心跳下发。它不和累计确认冲突，因为投递循环始终从最小的未发序号往后发，任何一次唤醒都会把排在前面的消息一起发出，不会出现后面的先确认、前面的被一起确认掉。
 - 端到端加密。v1：消息确认后服务器立即删除正文。
