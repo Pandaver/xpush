@@ -1,6 +1,6 @@
 id=xpush
 name=XPush
-version=v0.14.0
-versionCode=21
+version=v0.15.0
+versionCode=22
 author=Pandaver
 description=低功耗自建推送与通知代发
