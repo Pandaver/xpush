@@ -58,6 +58,7 @@ applyPreferredTheme();
   --red:#f06b60;--red-soft:rgba(240,107,96,.14);--blue:#6ea2f2;--blue-soft:rgba(110,162,242,.14);
   --gray:#7b857d;--gray-soft:rgba(255,255,255,.06);--shadow:none}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
 html,body{margin:0;background:var(--bg);color:var(--text);overflow-x:hidden}
 body{font:15px/1.45 system-ui,-apple-system,"MiSans","PingFang SC","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
 button,input,textarea{font:inherit;color:inherit}
@@ -250,6 +251,32 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
 .savebar .btn.accent{background:var(--primary);color:var(--on-primary)}
 .banner{border-radius:14px;padding:12px 14px;background:var(--red-soft);color:var(--red);font-size:13.5px;font-weight:600}
 .banner[hidden]{display:none}
+/* FCM takeover: card on the overview, details in a sheet */
+.fcm-home{display:flex;align-items:center;gap:12px;width:100%;border:0;text-align:left;--tint:var(--surface)}
+.fcm-home[data-tone=warn]{background:linear-gradient(165deg,var(--amber-soft),var(--surface) 70%)}
+.fcm-home[data-tone=err]{background:linear-gradient(165deg,var(--red-soft),var(--surface) 70%)}
+.fcm-home[data-tone=dim]{box-shadow:none;background:color-mix(in srgb,var(--surface) 55%,transparent)}
+.fcm-home[data-tone=dim] .row-t{color:var(--text-2)}
+.fcm-home .row-s{white-space:normal}
+.fcm-home>svg{color:var(--text-3)}
+.fcm-ico{width:40px;height:40px;border-radius:12px;flex:none;display:grid;place-items:center;background:var(--blue-soft);color:var(--blue)}
+.fcm-home[data-tone=dim] .fcm-ico{background:var(--gray-soft);color:var(--text-3)}
+.sheet-panel.tall{height:min(88vh,760px)}
+.sheet-body{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding-bottom:6px}
+.fcm-state{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.fcm-state .pill{background:var(--gray-soft)}
+.fcm-lead{margin:12px 0 0;font-size:14.5px;line-height:1.6;color:var(--text)}
+.fcm-meta{margin:6px 0 0;font-size:12.5px;color:var(--text-3)}
+.fcm-err{margin-top:12px}
+.fcm-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.fcm-actions .btn{flex:1;min-width:140px}
+.fcm-actions .btn.primary{margin-top:0}
+.btn.danger-text{color:var(--red)}
+.infobox{margin:14px 0 0;padding:12px 14px;border-radius:13px;background:var(--surface-2);color:var(--text-2);font-size:13px;line-height:1.6}
+.infobox b{color:var(--text)}
+.sheet .fold{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.sheet .fold>summary{font-weight:650;font-size:14px}
+.sheet .fold ul{margin:10px 0 0;padding-left:18px;color:var(--text-2);font-size:13px;line-height:1.65}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -274,6 +301,11 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
       <div class="stat"><b id="sHb">—</b><span>心跳间隔</span></div>
     </div>
   </article>
+  <button class="card fcm-home" id="fcmHome" type="button" hidden>
+    <span class="fcm-ico" id="fcmHomeIco"></span>
+    <span class="row-m"><span class="row-t" id="fcmHomeT">FCM 接管</span><span class="row-s" id="fcmHomeS"></span></span>
+    <span class="tag" id="fcmHomeTag"></span><span id="fcmHomeChev"></span>
+  </button>
   <article class="card">
     <div class="card-h"><h2>心跳与耗电</h2><span class="muted num" id="hbTotal"></span></div>
     <div class="ratio"><b id="ratioV">—</b><span id="ratioK">无需单独唤醒</span></div>
@@ -324,17 +356,10 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
     <label class="field"><span>服务器公钥指纹 <em>选填</em></span><input class="input" id="cPin" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="sha256//…"><div class="hint">自签证书时填写，留空表示按公共证书校验。</div></label>
     <label class="field"><span>设备令牌</span><div class="pw"><input class="input" id="cToken" type="password" autocapitalize="off" autocomplete="off" spellcheck="false"><button type="button" id="cEye" aria-label="显示令牌"></button></div><div class="hint">只保存在本机 /data/adb/xpush/config.toml</div></label>
   </article>
-  <article class="card" id="fcmCard" hidden>
-    <div class="card-h"><h2>FCM 接管</h2><span class="pill" id="fcmPill"><i class="dot"></i><span id="fcmPillT">—</span></span></div>
-    <div class="banner" id="fcmErr" hidden></div>
-    <p class="note" id="fcmState" style="margin-top:0">—</p>
-    <div class="warnbox">开启后，服务器会持有本机的 Google 设备凭据，并能看到被中转应用的推送明文。仅在你信任该服务器时开启。</div>
-    <button class="btn primary" id="fcmToggle" type="button">开启 FCM 接管</button>
-    <button class="btn small ghost" id="fcmRefresh" type="button" style="margin-top:10px" hidden>刷新凭据</button>
-  </article>
   <article class="card">
     <div class="card-h"><h2>允许的应用</h2><button class="btn small ghost" id="cAdd" type="button"></button></div>
     <ul class="list" id="cAllow"></ul>
+    <p class="note">只限制推送接口能以哪些应用的名义发通知，不影响 FCM 代收。</p>
   </article>
   <details class="card fold">
     <summary><h2>高级</h2><span id="chev2"></span></summary>
@@ -382,6 +407,11 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
   <div class="search"><span id="searchIco"></span><input class="input" id="pickQ" placeholder="搜索应用名或包名" autocapitalize="off" autocomplete="off" spellcheck="false"></div>
   <ul class="list" id="pickList"></ul>
 </div></div>
+<div class="sheet" id="fcmSheet" hidden><div class="sheet-panel tall" role="dialog" aria-labelledby="fcmSheetT">
+  <div class="grab"></div>
+  <div class="sheet-h"><h3 id="fcmSheetT">FCM 接管</h3><button class="icon-btn sm" id="fcmClose" type="button" aria-label="关闭"></button></div>
+  <div class="sheet-body" id="fcmBody"></div>
+</div></div>
 <div class="dialog" id="dialog" hidden><div class="dialog-box" role="alertdialog">
   <h3 id="dTitle"></h3><p id="dText"></p>
   <div class="dialog-actions"><button class="btn ghost" id="dNo" type="button">取消</button><button class="btn primary" id="dYes" type="button" style="margin:0;box-shadow:none"></button></div>
@@ -413,7 +443,8 @@ const P = {
   down:'<path d="m6 9 6 6 6-6"/>', right:'<path d="m9 6 6 6-6 6"/>', check:'<path d="M20 6 9 17l-5-5"/>',
   alert:'<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01" stroke-width="2.6"/>',
   inbox:'<path d="M3 13h5l1.5 2.5h5L16 13h5"/><path d="M5.5 5h13L21 13v5.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5V13Z"/>',
-  plus:'<path d="M12 5v14"/><path d="M5 12h14"/>', x:'<path d="M6 6l12 12"/><path d="M18 6 6 18"/>',
+  plus:'<path d="M12 5v14"/><path d="M5 12h14"/>',
+  cloud:'<path d="M7 18.5a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4 4 0 0 1-.5 10Z"/><path d="m9.5 13.5 2.5 2.5 2.5-2.5M12 9.5V16"/>', x:'<path d="M6 6l12 12"/><path d="M18 6 6 18"/>',
   shield:'<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6Z"/><path d="m9 12 2 2 4-4"/>',
   home:'<path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9v10.5a1 1 0 0 0 1 1h3.5v-6h4v6h3.5a1 1 0 0 0 1-1V9"/>',
   sliders:'<path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/>',
@@ -506,7 +537,7 @@ function interval(sec, html) {
   return html ? `${v}<small>${u}</small>` : `${v} ${u}`;
 }
 const ERR = {notifications_disabled:'应用通知已关闭', channel_disabled:'推送类别已关闭', no_package:'应用未安装', not_allowed:'不在允许列表',
-  gave_up:'多次失败已放弃', temporary:'临时错误', bad_request:'请求无效'};
+  gave_up:'多次失败已放弃', temporary:'临时错误', bad_request:'请求无效', no_receiver:'应用不接收 FCM', inject_failed:'交给应用时出错', fcm_unsupported:'模块不支持 FCM'};
 const errText = e => ERR[e] || e || '失败';
 function netKind(key, type) {
   if (type === 'wifi' || /^wifi/.test(key || '')) return 'wifi';
@@ -553,7 +584,9 @@ function renderStatus(s) {
   const chip = $('netChip'); chip.replaceChildren();
   if (kind) { chip.append(iconEl(kind === 'wifi' ? 'wifi' : kind === 'mobile' ? 'cell' : 'globe', 15), el('span', null, kind === 'wifi' ? 'Wi‑Fi' : kind === 'mobile' ? '移动网络' : '其他网络')); }
   $('sMsgs').textContent = Number.isFinite(s.msgs_received) ? s.msgs_received : '—';
-  $('sLat').innerHTML = Number.isFinite(s.avg_latency_ms) && s.msgs_received > 0 ? `${Math.round(s.avg_latency_ms)}<small>ms</small>` : '—';
+  const lats = (Array.isArray(s.recent) ? s.recent : []).filter(r => r.ok && r.op !== 'fcm' && r.seq !== 0 && Number.isFinite(r.latency_ms)).map(r => r.latency_ms);
+  const avgLat = Number.isFinite(s.avg_latency_ms) && s.msgs_received > 0 ? s.avg_latency_ms : lats.length ? lats.reduce((a, b) => a + b, 0) / lats.length : NaN;
+  $('sLat').innerHTML = Number.isFinite(avgLat) ? `${Math.round(avgLat)}<small>ms</small>` : '—';
   $('sHb').innerHTML = interval(s.t_current, true);
   if (s.version) $('ver').textContent = 'v' + String(s.version).replace(/^v/, '') + ' · 低功耗推送';
 
@@ -586,6 +619,7 @@ function renderStatus(s) {
   }
   if (!nets.length) nl.append(emptyState('globe', '还没有网络记录'));
 
+  renderFcmHome();
   renderRecent(s);
   renderRuntime(s);
   if (sendInit) renderCurl();
@@ -600,9 +634,12 @@ function renderRecent(s) {
   ensureInfo(rec.map(r => r.to));
   for (const r of rec) {
     const li = el('li', 'row'); const m = el('div', 'row-m');
-    const t = el('div', 'row-t'); t.append(el('span', null, r.title || '（无标题）'));
+    // Relayed FCM carries no title: name the app and say where it came from.
+    const relayed = r.op === 'fcm';
+    const t = el('div', 'row-t'); t.append(el('span', null, relayed ? label(r.to) : r.title || label(r.to)));
     if (r.seq === 0) t.append(el('span', 'tag n', '测试'));
-    m.append(t, el('div', 'row-s', `${label(r.to)} · ${ago(r.at)}`));
+    if (relayed) t.append(el('span', 'tag b', 'FCM'));
+    m.append(t, el('div', 'row-s', relayed ? `服务器代收 · ${ago(r.at)}` : `${label(r.to)} · ${ago(r.at)}`));
     const e = el('div', 'row-e');
     if (r.ok) e.textContent = Number.isFinite(r.latency_ms) ? `${r.latency_ms} ms` : '已送达';
     else e.append(el('span', 'tag r', errText(r.err)));
@@ -633,6 +670,10 @@ async function diagnostics(s) {
   try { module = (await exec("sed -n 's/^version=//p' /data/adb/modules/xpush/module.prop")).trim(); } catch {}
   return JSON.stringify({ module, webview: navigator.userAgent, status: copy }, null, 2);
 }
+function failText(m) {
+  const e = m && typeof m === 'object' ? Object.entries(m).filter(([, n]) => n > 0) : [];
+  return e.length ? e.map(([k, n]) => `${errText(k)} ${n} 次`).join('，') : '无';
+}
 function renderRuntime(s) {
   const kv = $('runtime'); kv.replaceChildren();
   const rows = [
@@ -647,6 +688,8 @@ function renderRuntime(s) {
     ['系统版本', s.device?.rom || '—'],
     ['root 方案', rootText(s.root)],
     ['SELinux', s.device?.selinux === 'enforcing' ? '强制' : s.device?.selinux === 'permissive' ? '宽容' : '—'],
+    ['推送失败', failText(s.msgs_failed)],
+    ...(Number.isFinite(s.fcm_received) ? [['FCM 代收', `本次启动以来 ${s.fcm_received} 条` + (failText(s.fcm_failed) !== '无' ? '，失败：' + failText(s.fcm_failed) : '')]] : []),
     ['最近错误', s.last_error || '无']
   ];
   for (const [k, v] of rows) kv.append(el('dt', null, k), el('dd', null, v));
@@ -667,6 +710,10 @@ async function refresh() {
   try {
     const s = JSON.parse(await exec(BIN + ' status', 10000));
     $('homeErr').hidden = true; renderStatus(s);
+    // The cached takeover state only changes when the server answers; while it is settling,
+    // ask again. This runs only while the page is open on the overview.
+    // Settling states are checked often, a steady one every half minute.
+    if (s.connected && fcmState() && Date.now() - fcmLoadedAt > (['connecting', 'waiting'].includes(fcmState()) ? 4500 : 30000)) fcmLoad();
   } catch (e) { $('homeErr').textContent = '读取状态失败：' + e.message; $('homeErr').hidden = false; if (!status) renderStatus({running: false}); }
   finally { busy = false; }
 }
@@ -698,11 +745,18 @@ function onTab(name) {
   tab = name;
   if (tab === 'send') initSend();
   if (tab === 'config' && !cfgLoaded) loadConfig();
-  if (tab === 'config') fcmLoad();
   if (tab === 'logs') loadLog();
   schedule();
 }
-function schedule() { clearInterval(pollTimer); pollTimer = 0; if (tab === 'home' && !document.hidden) { refresh(); pollTimer = setInterval(refresh, 5000); } }
+function schedule() {
+  clearInterval(pollTimer); pollTimer = 0;
+  if (tab === 'home' && !document.hidden) {
+    refresh(); pollTimer = setInterval(refresh, 5000);
+    // The daemon only knows the takeover state the server last told it; ask again when the
+    // overview comes back into view. Only while the page is open, so no idle traffic.
+    if (fcmLoadedAt) fcmLoad();
+  }
+}
 capItems.forEach((b, i) => b.onclick = () => go(i));
 panels.forEach(p => p.addEventListener('scroll', () => { if (p === panels[index]) $('top').classList.toggle('scrolled', p.scrollTop > 4); }, {passive: true}));
 /* Touch (not pointer) events: WebViews fire pointercancel once they think a gesture is theirs.
@@ -956,48 +1010,157 @@ async function loadLog() {
 function segBind(id, set) { for (const b of $(id).children) b.onclick = () => { for (const x of $(id).children) x.setAttribute('aria-pressed', x === b); set(b.dataset.v); }; }
 
 /* ---------- FCM takeover ---------- */
-let fcmData = null, fcmBusy = false;
-async function fcmLoad() {
-  try { const r = JSON.parse(await exec(BIN + ' fcm_status', 10000)); fcmData = (r && r.fcm) || null; }
-  catch { fcmData = null; }
-  renderFcm();
+// The XPush server signs in to Google's push service as this phone and relays what
+// arrives; xpushd hands each message to its app. Only this page can switch it on,
+// because only the phone can read its own Google credentials.
+let fcmData = null, fcmBusy = false, fcmErr = '', fcmSheetKey = '', fcmFoldOpen = false;
+const fcmInfo = () => status?.fcm || fcmData;
+function fcmState() {
+  const s = status, f = fcmInfo();
+  if (!s || s.running === false || !f) return null;
+  if (f.mcs === 'server_unsupported' || (s.connected && s.server_fcm === false) || f.available === false) return 'unavailable';
+  if (f.available === undefined) return 'waiting';
+  if (!f.has_creds) return 'off';
+  if (!f.enabled) return 'paused';
+  return {connected: 'running', error: 'error', auth_failed: 'auth_failed'}[f.mcs] || 'connecting';
 }
-function renderFcm() {
-  const card = $('fcmCard'), f = fcmData;
-  if (!f || f.available === false) { card.hidden = true; return; }
-  card.hidden = false;
-  const map = {connected: ['已连接', 'var(--green)'], connecting: ['连接中', 'var(--amber)'], auth_failed: ['凭据失效', 'var(--red)'], error: ['连接出错', 'var(--red)'], stopped: ['已停止', 'var(--text-2)'], server_unsupported: ['服务器未启用', 'var(--red)'], unknown: ['等待', 'var(--text-2)']};
-  const [stxt, col] = map[f.mcs] || [f.mcs || '—', 'var(--text-2)'];
-  $('fcmPill').style.color = f.enabled ? col : 'var(--text-2)';
-  $('fcmPillT').textContent = f.enabled ? stxt : '未开启';
-  const bits = [];
-  if (f.enabled) {
-    if (f.android_last4) bits.push('设备 …' + f.android_last4);
-    if (f.last_checkin) bits.push('签到 ' + ago(f.last_checkin / 1000));
-    bits.push('连接：' + stxt);
-    if (f.last_error && (f.mcs === 'error' || f.mcs === 'auth_failed')) bits.push(f.last_error);
-  } else bits.push('开启后本机不再依赖国内直连 FCM，推送由服务器接收后转发到此设备。');
-  $('fcmState').textContent = bits.join(' · ');
-  $('fcmToggle').textContent = f.enabled ? '关闭 FCM 接管' : '开启 FCM 接管';
-  $('fcmRefresh').hidden = !f.enabled;
+// [tag text, tag class, home tone]
+const FCM_TAG = {running: ['运行中', 'g'], connecting: ['连接中', 'y', 'warn'], error: ['连接出错', 'y', 'warn'], auth_failed: ['凭据失效', 'r', 'err'],
+  paused: ['已暂停', 'n'], off: ['去开启', 'b'], unavailable: ['服务器未启用', 'n', 'dim'], waiting: ['等待连接', 'n', 'dim']};
+const fcmRecv = f => Number.isFinite(f?.recv_24h) ? f.recv_24h : (Array.isArray(f?.stats) ? f.stats : []).reduce((a, x) => a + (x.recv || 0), 0);
+// Servers before this page sent no per-app stats (and dropped normal-priority messages).
+const fcmNewServer = f => Array.isArray(f?.stats);
+function renderFcmHome() {
+  const st = fcmState(), card = $('fcmHome');
+  card.hidden = !st;
+  if (!st) return;
+  const f = fcmInfo(), [tag, cls, tone] = FCM_TAG[st];
+  card.dataset.tone = tone || '';
+  $('fcmHomeS').textContent = {
+    running: '服务器正在代收 Google 推送' + (fcmNewServer(f) ? ` · 24 小时 ${fcmRecv(f)} 条` : ''),
+    connecting: '服务器正在连接 Google 推送',
+    error: '服务器暂时连不上 Google 推送，会自动重试',
+    auth_failed: 'Google 凭据失效了，点这里重新同步',
+    paused: '已暂停，凭据还在，随时可以恢复',
+    off: '收不到 Gmail 等境外应用的推送？让服务器替手机代收',
+    unavailable: '服务器还没有启用这个功能',
+    waiting: '连上 XPush 服务器后显示',
+  }[st] + (st !== 'waiting' && status && !status.connected ? ' · 手机未连上服务器' : '');
+  const t = $('fcmHomeTag'); t.className = 'tag ' + cls; t.textContent = tag;
+  if (!$('fcmSheet').hidden) renderFcmSheet();
+}
+// The overview polls every few seconds; redraw the sheet only when what it shows changed,
+// so an open fold or a button being tapped is not replaced under the finger.
+let fcmLoadedAt = 0, fcmLoading = false, fcmConfirmedAt = 0;
+async function fcmLoad() {
+  if (fcmLoading) return;
+  fcmLoading = true;
+  fcmLoadedAt = Date.now();
+  try {
+    const r = JSON.parse(await exec(BIN + ' fcm_status', 10000));
+    if (r && r.fcm) { fcmData = r.fcm; if (status) status.fcm = r.fcm; }
+    if (r && r.confirmed) fcmConfirmedAt = Date.now();
+  } catch { /* keep the last known state */ }
+  finally { fcmLoading = false; }
+  renderFcmHome();
+}
+function openFcm() { fcmErr = ''; fcmSheetKey = ''; $('fcmSheet').hidden = false; renderFcmSheet(); fcmLoad(); }
+function closeFcm() { $('fcmSheet').hidden = true; }
+const FCM_ERRS = {
+  read_creds: '读不到这台手机的 Google 凭据。需要装有 Google 服务、登录了 Google 账号，并且最近联过网。',
+  no_creds: '服务器上的凭据已被清除，请重新开启接管。', busy: '上一个操作还没完成，请稍候。',
+  not_enabled: '接管没有开启。', server_unsupported: '服务器没有启用 FCM 接管。',
+  fcm_unavailable: '服务器没有启用 FCM 接管。', store_error: '服务器保存凭据时出错，请稍后再试。',
+};
+function renderFcmSheet() {
+  const body = $('fcmBody'), st = fcmState() || 'waiting', f = fcmInfo() || {}, [tag, cls] = FCM_TAG[st];
+  const {id: _id, ...shown} = f;  // a new request id alone changes nothing on screen
+  const key = JSON.stringify([st, shown, fcmErr, fcmBusy]);
+  if (key === fcmSheetKey) return;
+  fcmSheetKey = key;
+  body.replaceChildren();
+  const head = el('div', 'fcm-state'); head.append(el('span', 'tag ' + cls, st === 'off' ? '未开启' : tag)); body.append(head);
+  const lead = {
+    running: '服务器已连上 Google 推送，正在替这台手机接收推送，收到后经 XPush 交给对应的应用。',
+    connecting: '服务器正在连接 Google 推送，通常几秒钟就好。',
+    error: '服务器暂时连不上 Google 推送，会自动重试。持续出错时请检查服务器能否访问 mtalk.google.com。',
+    auth_failed: 'Google 不再认可服务器上保存的这台手机的凭据，服务器已停止代收。重新同步一次凭据就能恢复，常见于清除过 Google 服务的数据之后。',
+    paused: '已暂停：服务器断开了 Google 推送连接。凭据和按应用的规则都还在，随时可以恢复。',
+    off: '国内常连不上 Google 推送，Gmail、身份验证器等境外应用的通知会收不到或很晚才到。开启后，由你的 XPush 服务器替这台手机接收 Google 推送，再转回来交给对应的应用。',
+    unavailable: '这台 XPush 服务器还没有启用 FCM 接管。需要管理员在服务器上设置 XPUSH_FCM_KEY 并重启服务，管理后台的设备详情里有具体步骤。',
+    waiting: '需要先连上 XPush 服务器，才能查看和开启 FCM 接管。',
+  }[st];
+  body.append(el('p', 'fcm-lead', lead));
+  const meta = [];
+  if (f.has_creds && f.android_last4) meta.push('凭据尾号 ' + f.android_last4);
+  if (st === 'running' && f.last_connect) meta.push('最近一次连上 ' + ago(f.last_connect / 1000));
+  if (st === 'error' && f.last_error) meta.push(f.last_error);
+  if (fcmConfirmedAt && !['unavailable', 'waiting'].includes(st)) meta.push('状态确认于 ' + clock(fcmConfirmedAt / 1000));
+  if (meta.length) body.append(el('p', 'fcm-meta', meta.join(' · ')));
+  if (st === 'off') {
+    const box = el('div', 'infobox'); box.append(el('b', null, '开启前请确认：'), document.createTextNode('服务器会加密保存这台手机的 Google 设备凭据，并能看到经它代收的推送内容。只在你自己部署、信任的服务器上开启。'));
+    body.append(box);
+  }
+  if (fcmErr) { const e = el('div', 'banner fcm-err', fcmErr); body.append(e); }
+  const acts = el('div', 'fcm-actions');
+  const button = (text, kind, cmd, note, confirm) => {
+    const b = el('button', 'btn ' + kind, text); b.type = 'button'; b.disabled = fcmBusy;
+    b.onclick = async () => { if (confirm && !await confirmBox(...confirm)) return; fcmAction(cmd, note); };
+    acts.append(b);
+  };
+  if (st === 'off') button('开启接管', 'primary', 'fcm_enable', '已开启，正在连接', ['开启 FCM 接管？', '服务器会加密保存这台手机的 Google 设备凭据，并能看到经它代收的推送内容。只在你信任这台服务器时开启。', '开启']);
+  // Resume reuses the consent given when it was first switched on; the server refuses it if the
+  // admin cleared the credential meanwhile. An older server cannot tell, so ask again there.
+  if (st === 'paused') button('恢复接管', 'primary', 'fcm_resume', '已恢复，正在连接',
+    fcmNewServer(f) ? null : ['恢复 FCM 接管？', '服务器会加密保存这台手机的 Google 设备凭据，并能看到经它代收的推送内容。只在你信任这台服务器时开启。', '恢复']);
+  if (st === 'auth_failed') button('重新同步凭据', 'primary', 'fcm_refresh', '已重新同步凭据', fcmNewServer(f) ? null : ['重新同步凭据？', '服务器会加密保存这台手机的 Google 设备凭据，并能看到经它代收的推送内容。只在你信任这台服务器时继续。', '同步']);
+  // An older server does not check that the takeover is still on before accepting a refresh.
+  const reconsent = fcmNewServer(f) ? null : ['重新同步凭据？', '服务器会加密保存这台手机的 Google 设备凭据，并能看到经它代收的推送内容。只在你信任这台服务器时继续。', '同步'];
+  if (['running', 'connecting', 'error'].includes(st)) button('重新同步凭据', 'ghost', 'fcm_refresh', '已重新同步凭据', reconsent);
+  if (['running', 'connecting', 'error', 'auth_failed'].includes(st)) button('暂停接管', 'ghost danger-text', 'fcm_disable', '已暂停接管',
+    ['暂停 FCM 接管？', '服务器会断开 Google 推送连接，这期间经服务器代收的推送收不到。凭据和规则会保留，随时可以恢复。', '暂停']);
+  if (acts.children.length) body.append(acts);
+  if (f.has_creds && !fcmNewServer(f)) body.append(el('p', 'note', '服务器版本较旧，升级后能在这里看到每个应用的代收情况。'));
+  if (f.has_creds && fcmNewServer(f)) {
+    const stats = f.stats.slice().sort((a, b) => (b.recv || 0) - (a.recv || 0));
+    body.append(el('div', 'sub-h', '最近 24 小时代收的应用'));
+    const list = el('ul', 'list');
+    ensureInfo(stats.map(x => x.pkg));
+    for (const x of stats) {
+      const li = el('li', 'row'), m = el('div', 'row-m');
+      const sub = [x.delivered && `送达 ${x.delivered}`, x.failed && `失败 ${x.failed}`, x.filtered && `没有转发 ${x.filtered}`].filter(Boolean).join(' · ');
+      m.append(el('div', 'row-t', label(x.pkg)), el('div', 'row-s', sub || x.pkg));
+      const e = el('div', 'row-e'); e.append(el('b', null, String(Number(x.recv) || 0)), ' 条');
+      li.append(avatar(x.pkg), m, e); list.append(li);
+    }
+    if (stats.length && Number.isFinite(f.apps_24h) && f.apps_24h > stats.length) list.append(el('li', 'note', `只列出代收最多的 ${stats.length} 个应用，共 ${f.apps_24h} 个。`));
+    if (!stats.length) list.append(fcmRecv(f) > 0 ? emptyState('inbox', `24 小时代收 ${fcmRecv(f)} 条`, '应用太多，这里没有列出明细')
+      : emptyState('inbox', '还没有代收到消息', '有应用推送时这里会列出来'));
+    body.append(list);
+    body.append(el('p', 'note', '默认按优先级转发：高优先级的推送立即送到手机；普通优先级的不单独唤醒手机，等下次心跳时一起送。要按应用调整，在管理后台的设备详情里设置。'));
+  }
+  const fold = el('details', 'fold'); fold.open = fcmFoldOpen; fold.addEventListener('toggle', () => { fcmFoldOpen = fold.open; }); const sum = el('summary'); sum.append(el('span', null, '说明')); sum.insertAdjacentHTML('beforeend', svg('down', 18)); fold.append(sum);
+  const ul = el('ul');
+  for (const t of ['被代收的应用要开着通知权限，送到后才会显示。', '系统组件的消息不转发，Google 服务本身照常工作。', '暂停后凭据保留，恢复时不用重新确认；在管理后台也能暂停、恢复或清除凭据。', 'FCM 代收的消息不受“配置”里“允许的应用”限制。'])
+    ul.append(el('li', null, t));
+  fold.append(ul); body.append(fold);
 }
 async function fcmAction(cmd, note) {
   if (fcmBusy) return;
-  fcmBusy = true; $('fcmErr').hidden = true; $('fcmToggle').disabled = true;
+  fcmBusy = true; fcmErr = ''; renderFcmSheet();
   try {
     const r = JSON.parse(await exec(BIN + ' ' + cmd, 30000));
-    if (r.ok === false) throw new Error(r.err || '失败');
-    toast(note);
-    await new Promise(res => setTimeout(res, 1500));
-    await fcmLoad();
-  } catch (e) { $('fcmErr').textContent = '操作失败：' + e.message; $('fcmErr').hidden = false; }
-  finally { fcmBusy = false; $('fcmToggle').disabled = false; }
+    if (r.ok === false) throw new Error(FCM_ERRS[r.err] || r.err || '失败');
+    if (r.fcm) { fcmData = r.fcm; if (status) status.fcm = r.fcm; }
+    if (r.confirmed) fcmConfirmedAt = Date.now();
+    if (r.fcm?.error) throw new Error(FCM_ERRS[r.fcm.error] || r.fcm.error);
+    toast(r.confirmed === false ? '已发出，服务器还没确认，稍后看状态' : note);
+  } catch (e) { fcmErr = '操作失败：' + e.message; fcmLoad(); }
+  finally { fcmBusy = false; renderFcmHome(); renderFcmSheet(); refresh(); }
 }
-$('fcmToggle').onclick = async () => {
-  if (fcmData && fcmData.enabled) { fcmAction('fcm_disable', '已关闭'); return; }
-  if (await confirmBox('开启 FCM 接管？', '服务器将持有本机的 Google 设备凭据，并能看到被中转应用的推送明文。仅在你信任该服务器时开启。', '开启')) fcmAction('fcm_enable', '已开启，正在连接');
-};
-$('fcmRefresh').onclick = () => fcmAction('fcm_refresh', '已重新上报凭据');
+$('fcmHome').onclick = openFcm;
+$('fcmClose').onclick = closeFcm;
+$('fcmSheet').onclick = e => { if (e.target === $('fcmSheet')) closeFcm(); };
 segBind('logSrc', v => { logFile = v; loadLog(); });
 segBind('logLvl', v => { logLvl = v; renderLog(); });
 $('logRefresh').onclick = loadLog;
@@ -1078,6 +1241,7 @@ $('copyCurl').innerHTML = svg('copy', 15) + '<span>复制</span>';
 $('cAdd').innerHTML = svg('plus', 15) + '<span>添加</span>';
 $('logCopy').innerHTML = svg('copy', 17); $('logRefresh').innerHTML = svg('refresh', 17);
 $('pickClose').innerHTML = svg('x', 18); $('searchIco').innerHTML = svg('search', 18);
+$('fcmClose').innerHTML = svg('x', 18); $('fcmHomeIco').innerHTML = svg('cloud', 21); $('fcmHomeChev').innerHTML = svg('right', 18);
 for (const id of ['chev1', 'chev2', 'chev3']) $(id).innerHTML = svg('down', 20);
 for (const i of document.querySelectorAll('.cap-ico')) i.outerHTML = svg(i.dataset.ico, 22);
 renderEye();
@@ -1085,6 +1249,7 @@ layout();
 initSend();
 schedule();
 loadConfig().then(() => { if (status) renderStatus(status); });
+fcmLoad();
 </script>
 </body>
 </html>
