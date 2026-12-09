@@ -48,23 +48,26 @@ func parseAdminPassword(encoded, source string) (adminPassword, error) {
 }
 
 type Server struct {
-	db         *store.Store
-	log        *slog.Logger
-	cfg        config.Config
-	started    time.Time
-	setupToken string        // Protected by login.mu.
-	password   adminPassword // Protected by login.mu.
-	authMu     sync.RWMutex
-	auth       store.Credentials
-	limitsMu   sync.Mutex
-	hits       map[int64][]time.Time
-	login      loginLimiter
-	challenges challengeStore
-	template   moduleCache
-	links      packageLinks
-	slotsMu    sync.Mutex
-	slots      map[string]*slot
-	wsHandlers sync.WaitGroup
+	// deliverIdle, when set (tests only), is called each time a delivery loop has
+	// found nothing to send and starts waiting for a wake.
+	deliverIdle func(device string)
+	db          *store.Store
+	log         *slog.Logger
+	cfg         config.Config
+	started     time.Time
+	setupToken  string        // Protected by login.mu.
+	password    adminPassword // Protected by login.mu.
+	authMu      sync.RWMutex
+	auth        store.Credentials
+	limitsMu    sync.Mutex
+	hits        map[int64][]time.Time
+	login       loginLimiter
+	challenges  challengeStore
+	template    moduleCache
+	links       packageLinks
+	slotsMu     sync.Mutex
+	slots       map[string]*slot
+	wsHandlers  sync.WaitGroup
 
 	dialContext func(context.Context, string, string) (net.Conn, error)
 	rootPool    func() (*x509.CertPool, error)

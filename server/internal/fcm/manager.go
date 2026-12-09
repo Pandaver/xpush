@@ -204,16 +204,21 @@ func (h *deviceHandler) Handle(msg *DataMessageStanza) error {
 		return err // DB error: do not ack, retry later
 	}
 	m := buildMessage(msg)
-	if !allowed || (!allPriorities && m.Priority == "normal") {
+	if !allowed {
 		_ = h.m.store.FCMCountFiltered(ctx, h.device, pkg, now)
 		return nil // consume+ack but do not relay
 	}
+	// Like Android in Doze, a normal-priority message is not worth waking the
+	// phone for: queue it without a wake so it rides along with the device's
+	// next heartbeat (or any other delivery), unless the app is set to relay
+	// every priority immediately.
+	wake := allPriorities || m.Priority != "normal"
 	expires := now + ttlFor(msg.TTL)
 	seq, dup, err := h.m.store.EnqueueFCM(ctx, h.device, m, msg.PersistentID, now, expires, fcmQueueLimit)
 	if err != nil {
 		return err
 	}
-	if !dup && seq > 0 && h.m.wake != nil {
+	if !dup && seq > 0 && wake && h.m.wake != nil {
 		h.m.wake(h.device)
 	}
 	return nil

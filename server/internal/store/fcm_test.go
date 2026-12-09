@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"xpush/server/internal/protocol"
 )
@@ -131,4 +132,207 @@ func countQueue(t *testing.T, s *Store, device string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+func TestFCMAckStatsAndAPIOnlyViews(t *testing.T) {
+	ctx := t.Context()
+	s := newFCMStore(t)
+	now := time.Now()
+	ms := now.UnixMilli()
+	if err := s.CreateDevice(ctx, "dev", "", NewSecret(), ms); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFCMCreds(ctx, "dev", "100", 200, ms); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"p1", "p2"} {
+		m := protocol.Message{Op: "fcm", To: "com.relay", MessageID: id}
+		if seq, _, err := s.EnqueueFCM(ctx, "dev", m, id, ms+int64(i), ms+3600000, 100); err != nil || seq != int64(i+1) {
+			t.Fatalf("enqueue fcm %d: seq=%d err=%v", i, seq, err)
+		}
+	}
+	if _, err := s.Enqueue(ctx, "dev", 0, protocol.Message{To: "com.api", Title: "t"}, "", "", ms+2, ms+3600000, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ack(ctx, "dev", 1, "", ms+10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ack(ctx, "dev", 2, "no_receiver", ms+20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ack(ctx, "dev", 3, "", ms+30); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.FCMStats(ctx, "dev", ms+40)
+	if err != nil || len(stats) != 1 || stats[0].Recv != 2 || stats[0].Delivered != 1 || stats[0].Failed != 1 {
+		t.Fatalf("fcm stats = %+v err=%v", stats, err)
+	}
+	totals, err := s.FCMDeviceTotals(ctx, ms+40)
+	if err != nil || totals["dev"] != (FCMTotals{Recv: 2, Delivered: 1, Failed: 1}) {
+		t.Fatalf("totals = %+v err=%v", totals, err)
+	}
+	// Overview stats count API pushes only: one sent, one delivered, no failures.
+	st, err := s.Stats(ctx, now.Add(time.Second))
+	if err != nil || st.Sent != 1 || st.Delivered != 1 || len(st.Failures) != 0 {
+		t.Fatalf("api stats = %+v err=%v", st, err)
+	}
+	hours, recent, _, err := s.History(ctx, now.Add(time.Second))
+	if err != nil || len(recent) != 1 || recent[0].Seq != 3 || sumSent(hours) != 1 {
+		t.Fatalf("overview history: recent=%+v sent=%d err=%v", recent, sumSent(hours), err)
+	}
+	for source, want := range map[string]int64{"": 3, "api": 1, "fcm": 2} {
+		page, err := s.ListHistory(ctx, now.Add(time.Second), HistoryFilter{Source: source}, 1, 20)
+		if err != nil || page.Total != want {
+			t.Fatalf("source %q: total=%d want %d err=%v", source, page.Total, want, err)
+		}
+		if source == "fcm" {
+			for _, r := range page.Items {
+				if r.Token != nil {
+					t.Fatalf("relayed row labelled with token %q", *r.Token)
+				}
+			}
+		}
+	}
+	series, err := s.FCMSeries(ctx, ms/3600000*3600000-23*3600000)
+	if err != nil || series[23].Recv != 2 || series[23].Delivered != 1 {
+		t.Fatalf("series last bucket = %+v err=%v", series[23], err)
+	}
+}
+
+func sumSent(hours [24]Hour) (n int64) {
+	for _, h := range hours {
+		n += h.Sent
+	}
+	return
+}
+
+func TestListFCMDevicesIncludesPaused(t *testing.T) {
+	ctx := t.Context()
+	s := newFCMStore(t)
+	for _, d := range []string{"a", "b"} {
+		if _, err := s.SetFCMCreds(ctx, d, "100", 200, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetFCMEnabled(ctx, "b", false, 1); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListFCMDevices(ctx)
+	if err != nil || len(list) != 2 || !list[0].Enabled || list[1].Enabled || !list[1].HasCreds {
+		t.Fatalf("list = %+v err=%v", list, err)
+	}
+	enabled, err := s.ListFCMEnabled(ctx)
+	if err != nil || len(enabled) != 1 || enabled[0].Device != "a" {
+		t.Fatalf("enabled = %+v err=%v", enabled, err)
+	}
+}
+
+// A module without the fcm capability never receives relayed rows; acknowledging a
+// later push confirms them as not delivered instead of counting them as delivered.
+func TestSkippedFCMRowsAreNotDelivered(t *testing.T) {
+	ctx := t.Context()
+	s := newFCMStore(t)
+	now := time.Now()
+	ms := now.UnixMilli()
+	if err := s.CreateDevice(ctx, "dev", "", NewSecret(), ms); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFCMCreds(ctx, "dev", "100", 200, ms); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.EnqueueFCM(ctx, "dev", protocol.Message{Op: "fcm", To: "com.relay"}, "p1", ms, ms+3600000, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Enqueue(ctx, "dev", 0, protocol.Message{To: "com.api", Title: "t"}, "", "", ms+1, ms+3600000, 100); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.MarkDispatched(ctx, "dev", 2, ms+2); err != nil || !ok {
+		t.Fatalf("mark: %v %v", ok, err)
+	}
+	if _, err := s.Ack(ctx, "dev", 2, "", ms+3); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.FCMStats(ctx, "dev", ms+10)
+	if err != nil || len(stats) != 1 || stats[0].Delivered != 0 || stats[0].Failed != 1 {
+		t.Fatalf("stats = %+v err=%v", stats, err)
+	}
+	page, err := s.ListHistory(ctx, now.Add(time.Second), HistoryFilter{Source: "fcm"}, 1, 20)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Result != "fcm_unsupported" {
+		t.Fatalf("history = %+v err=%v", page.Items, err)
+	}
+}
+
+func TestRefreshNeedsRunningTakeover(t *testing.T) {
+	ctx := t.Context()
+	s := newFCMStore(t)
+	for _, running := range []bool{true, false} {
+		if _, err := s.UpdateFCMCreds(ctx, "dev", "100", 200, 1, running); err != ErrFCMNotEnabled {
+			t.Fatalf("update without creds (running=%v): %v", running, err)
+		}
+	}
+	if _, err := s.SetFCMCreds(ctx, "dev", "100", 200, 1); err != nil {
+		t.Fatal(err)
+	}
+	if gen, err := s.UpdateFCMCreds(ctx, "dev", "100", 201, 2, true); err != nil || gen != 2 {
+		t.Fatalf("refresh running: gen=%d err=%v", gen, err)
+	}
+	if err := s.SetFCMEnabled(ctx, "dev", false, 3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateFCMCreds(ctx, "dev", "100", 202, 4, true); err != ErrFCMNotEnabled {
+		t.Fatalf("refresh paused: %v", err)
+	}
+	if d, _ := s.GetFCMDevice(ctx, "dev"); d.Enabled {
+		t.Fatal("refresh re-enabled a paused takeover")
+	}
+	if _, err := s.UpdateFCMCreds(ctx, "dev", "100", 203, 5, false); err != nil {
+		t.Fatalf("resume paused: %v", err)
+	}
+	if d, _ := s.GetFCMDevice(ctx, "dev"); !d.Enabled {
+		t.Fatal("resume did not switch the takeover on")
+	}
+	if err := s.DeleteFCM(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateFCMCreds(ctx, "dev", "100", 204, 6, false); err != ErrFCMNotEnabled {
+		t.Fatalf("resume after clear: %v", err)
+	}
+}
+
+// A row skipped for an incapable session and later delivered to a capable one
+// counts as delivered, not as unsupported.
+func TestSkippedThenRedeliveredFCMRow(t *testing.T) {
+	ctx := t.Context()
+	s := newFCMStore(t)
+	ms := time.Now().UnixMilli()
+	if err := s.CreateDevice(ctx, "dev", "", NewSecret(), ms); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFCMCreds(ctx, "dev", "100", 200, ms); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.EnqueueFCM(ctx, "dev", protocol.Message{Op: "fcm", To: "com.relay"}, "p1", ms, ms+3600000, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Enqueue(ctx, "dev", 0, protocol.Message{To: "com.api", Title: "t"}, "", "", ms+1, ms+3600000, 100); err != nil {
+		t.Fatal(err)
+	}
+	// Dispatched once, then skipped by an old module, then sent again to a capable one.
+	for _, step := range []func() error{
+		func() error { _, err := s.MarkDispatched(ctx, "dev", 1, ms+2); return err },
+		func() error { return s.MarkFCMSkipped(ctx, "dev", 1) },
+		func() error { _, err := s.MarkDispatched(ctx, "dev", 1, ms+3); return err },
+		func() error { _, err := s.MarkDispatched(ctx, "dev", 2, ms+3); return err },
+	} {
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Ack(ctx, "dev", 2, "", ms+4); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.FCMStats(ctx, "dev", ms+10)
+	if err != nil || len(stats) != 1 || stats[0].Delivered != 1 || stats[0].Failed != 0 {
+		t.Fatalf("stats = %+v err=%v", stats, err)
+	}
 }

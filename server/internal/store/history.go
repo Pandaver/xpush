@@ -10,6 +10,8 @@ const historyDays = 7
 
 type HistoryFilter struct {
 	Device, State, Package string
+	// Source is "api" (pushes and recalls), "fcm" (relayed FCM) or "" (all).
+	Source string
 }
 
 type HistoryPage struct {
@@ -23,7 +25,7 @@ type HistoryPage struct {
 
 // Use the same queue snapshot and expiry time for both the state filter and the displayed state.
 const recentRows = `(SELECT h.message_id,h.op,h.recall_result,h.device,h.seq,h.ts,h.pkg,
- CASE WHEN h.token_id=0 THEN '后台' ELSE t.name END AS token,
+ CASE WHEN h.op='fcm' THEN NULL WHEN h.token_id=0 THEN '后台' ELSE t.name END AS token,
  CASE WHEN h.recall_result IN ('removed','recalled') THEN 'recalled'
  WHEN h.acked IS NOT NULL THEN CASE WHEN coalesce(h.result,'')='' THEN 'delivered' ELSE 'failed' END
  WHEN q.expires>? THEN 'pending' ELSE 'dropped' END AS state,coalesce(h.result,'') AS result,
@@ -44,6 +46,12 @@ func (f HistoryFilter) source(now time.Time) (string, []any) {
 	if f.Package != "" {
 		query += " AND pkg=?"
 		args = append(args, f.Package)
+	}
+	switch f.Source {
+	case "api":
+		query += " AND coalesce(op,'')<>'fcm'"
+	case "fcm":
+		query += " AND op='fcm'"
 	}
 	return query, args
 }

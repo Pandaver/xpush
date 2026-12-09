@@ -337,6 +337,7 @@ func (s *Server) deviceList(ctx context.Context, active bool, id string, now tim
 		if sl := s.slot(d.ID, false); sl != nil && d.RevokedAt == nil {
 			d.ConnectedSince = sl.since()
 			d.Online = d.ConnectedSince != nil
+			d.FCMCapable = sl.fcmCapable()
 		}
 	}
 	return devices, nil
@@ -344,11 +345,17 @@ func (s *Server) deviceList(ctx context.Context, active bool, id string, now tim
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := store.HistoryFilter{Device: q.Get("device"), State: q.Get("state"), Package: q.Get("pkg")}
+	f := store.HistoryFilter{Device: q.Get("device"), State: q.Get("state"), Package: q.Get("pkg"), Source: q.Get("source")}
 	switch f.State {
 	case "", "pending", "delivered", "failed", "recalled", "dropped":
 	default:
 		fail(w, 400, "invalid_state")
+		return
+	}
+	switch f.Source {
+	case "", "api", "fcm":
+	default:
+		fail(w, 400, "invalid_source")
 		return
 	}
 	page, _ := strconv.ParseInt(q.Get("page"), 10, 64)
@@ -378,8 +385,13 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
+	fcm, err := s.fcmOverview(ctx, now, hours[0].T)
+	if err != nil {
+		s.dbError(w, err)
+		return
+	}
 	server := map[string]any{"version": Version, "started_at": s.started.UnixMilli(), "rate_limit_per_min": s.cfg.RateLimit, "queue_limit": s.cfg.QueueLimit, "db_bytes": size}
-	reply(w, 200, map[string]any{"server": server, "devices": devices, "stats": stats, "series": hours, "recent": recent})
+	reply(w, 200, map[string]any{"server": server, "devices": devices, "stats": stats, "series": hours, "recent": recent, "fcm": fcm})
 }
 
 func (s *Server) adminIcons(w http.ResponseWriter, r *http.Request, rt adminRoute) {

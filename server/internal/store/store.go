@@ -320,23 +320,44 @@ func (s *Store) ack(ctx context.Context, device string, seq int64, result string
 			return err
 		}
 		// Only the explicit endpoint of an ack can confirm an already dropped row.
-		rows, err := tx.QueryContext(ctx, `UPDATE history SET acked=?, result=CASE WHEN seq=? THEN ? ELSE '' END
+		// A relayed FCM row below the acknowledged seq that was never dispatched was
+		// skipped for a module without the fcm capability: it was not delivered.
+		rows, err := tx.QueryContext(ctx, `UPDATE history SET acked=?, result=CASE WHEN seq=? THEN ?
+			WHEN op='fcm' AND dispatched=0 THEN 'fcm_unsupported' ELSE '' END
 			WHERE device=? AND acked IS NULL AND recall_result<>'removed' AND seq IN
 			(SELECT seq FROM queue WHERE device=? AND seq<=? UNION ALL SELECT ?)
-			RETURNING seq, max(0,acked-ts),result`, now, seq, result, device, device, seq, seq)
+			RETURNING seq, max(0,acked-ts),result,coalesce(op,''),coalesce(pkg,'')`, now, seq, result, device, device, seq, seq)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		type relayed struct{ pkg, result string }
+		var fcmAcks []relayed
 		for rows.Next() {
 			var c Confirmation
-			if err := rows.Scan(&c.Seq, &c.LatencyMS, &c.Result); err != nil {
+			var op, pkg string
+			if err := rows.Scan(&c.Seq, &c.LatencyMS, &c.Result, &op, &pkg); err != nil {
+				rows.Close()
 				return err
 			}
 			confirmed = append(confirmed, c)
+			if op == "fcm" {
+				fcmAcks = append(fcmAcks, relayed{pkg, c.Result})
+			}
 		}
 		if err := rows.Err(); err != nil {
+			rows.Close()
 			return err
+		}
+		rows.Close()
+		// Relayed FCM outcomes feed the per-app counters next to recv/filtered.
+		for _, a := range fcmAcks {
+			field := "delivered"
+			if a.result != "" {
+				field = "failed"
+			}
+			if err := fcmBump(ctx, tx, device, a.pkg, now, field); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM queue WHERE device=? AND seq<=?", device, seq)
 		return err

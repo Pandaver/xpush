@@ -55,6 +55,13 @@ type Request struct {
 	// FCM credential upload (t=="fcm_creds").
 	AndroidID     string `json:"android_id,omitempty"`
 	SecurityToken string `json:"security_token,omitempty"`
+	// Refresh re-sends the credential of a running takeover and Resume turns a
+	// paused one back on; neither may revive a takeover whose credential the
+	// admin cleared (that needs a fresh, consented fcm_creds).
+	Refresh bool `json:"refresh,omitempty"`
+	Resume  bool `json:"resume,omitempty"`
+	// ID tags an FCM control frame; the fcm_status_res answering it echoes it.
+	ID uint64 `json:"id,omitempty"`
 }
 
 type Response struct {

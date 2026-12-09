@@ -73,6 +73,18 @@ func (sl *slot) notify() {
 	}
 }
 
+// fcmCapable reports whether the live session negotiated the fcm capability;
+// nil when the device is offline and its module version is not known here.
+func (sl *slot) fcmCapable() *bool {
+	sl.mu.Lock()
+	defer sl.mu.Unlock()
+	if sl.active == nil {
+		return nil
+	}
+	v := sl.active.fcmCapable
+	return &v
+}
+
 func (sl *slot) since() *int64 {
 	sl.mu.Lock()
 	defer sl.mu.Unlock()
@@ -243,6 +255,13 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request, hash string) 
 	if err = ss.write(protocol.Response{Type: "hello_ok", Epoch: s.db.Epoch, Caps: s.serverCaps()}); err != nil {
 		return
 	}
+	// Hand an FCM-capable client its takeover state right away so the module
+	// page shows it without a separate round trip.
+	if ss.fcmCapable && s.db.FCMEnabled() {
+		if err = s.handleFCMStatus(ss, 0); err != nil {
+			return
+		}
+	}
 	writer.Go(func() { ss.cancel(s.deliver(ss)) })
 	for {
 		var req protocol.Request
@@ -266,6 +285,9 @@ func (s *Server) deliver(ss *session) error {
 		msg, dropped, err := s.db.Next(ss.ctx, ss.device, after, time.Now().UnixMilli())
 		s.logDrops(dropped)
 		if errors.Is(err, sql.ErrNoRows) {
+			if s.deliverIdle != nil {
+				s.deliverIdle(ss.device)
+			}
 			select {
 			case <-ss.ctx.Done():
 				return context.Cause(ss.ctx)
@@ -280,6 +302,9 @@ func (s *Server) deliver(ss *session) error {
 		// relayed messages; skip past them so their seq is not interleaved
 		// with notifications this client must still receive.
 		if msg.Op == "fcm" && !ss.fcmCapable {
+			if err := s.db.MarkFCMSkipped(ss.ctx, ss.device, msg.Seq); err != nil {
+				return errStorage
+			}
 			after = msg.Seq
 			continue
 		}
@@ -339,7 +364,16 @@ func (s *Server) handle(sl *slot, ss *session, req protocol.Request, idle time.D
 		if err := s.db.Heartbeat(ss.ctx, ss.device, now.UnixMilli(), interval); err != nil {
 			return errStorage
 		}
-		return ss.write(protocol.Response{Type: "P"})
+		if err := ss.write(protocol.Response{Type: "P"}); err != nil {
+			return err
+		}
+		// The radio is up for this heartbeat anyway: let the delivery loop
+		// flush messages queued without a wake (normal-priority FCM).
+		select {
+		case ss.wake <- struct{}{}:
+		default:
+		}
+		return nil
 	case "icon":
 		if !shaPattern.MatchString(req.SHA) {
 			return protocol.ErrFrame
@@ -359,11 +393,11 @@ func (s *Server) handle(sl *slot, ss *session, req protocol.Request, idle time.D
 		if !active {
 			return errReplaced
 		}
-		return s.handleFCMCreds(ss, req.AndroidID, req.SecurityToken)
+		return s.handleFCMCreds(ss, req)
 	case "fcm_disable":
-		return s.handleFCMDisable(ss)
+		return s.handleFCMDisable(ss, req.ID)
 	case "fcm_status":
-		return s.handleFCMStatus(ss)
+		return s.handleFCMStatus(ss, req.ID)
 	default:
 		return protocol.ErrFrame
 	}

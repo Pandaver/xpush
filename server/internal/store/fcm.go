@@ -107,6 +107,42 @@ INSERT INTO fcm_devices(device,enabled,android_id,token_cipher,token_nonce,key_f
 	return gen, err
 }
 
+// UpdateFCMCreds replaces the credential of a device that still holds one and
+// switches the takeover on. With running set it only accepts a takeover that is
+// on (a refresh); otherwise a paused one too (a resume). Either way it returns
+// ErrFCMNotEnabled when the credential was cleared, so a stale page on the phone
+// cannot revive a takeover without the consent a fresh SetFCMCreds asks for.
+func (s *Store) UpdateFCMCreds(ctx context.Context, device, androidID string, token uint64, now int64, running bool) (int64, error) {
+	ct, nonce, fp, err := s.sealToken(device, androidID, token)
+	if err != nil {
+		return 0, err
+	}
+	var gen int64
+	err = s.db.QueryRowContext(ctx, `UPDATE fcm_devices SET enabled=1, android_id=?, token_cipher=?, token_nonce=?, key_fp=?,
+		generation=generation+1, updated_at=? WHERE device=? AND token_cipher IS NOT NULL AND (enabled=1 OR NOT ?) RETURNING generation`,
+		androidID, ct, nonce, fp, now, device, running).Scan(&gen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrFCMNotEnabled
+	}
+	return gen, err
+}
+
+// MarkFCMSkipped records that a relayed row was passed over for a session
+// without the fcm capability, so a later cumulative ack confirms it as not
+// delivered even if an earlier session had marked it dispatched.
+//
+// The queue flag is cleared too, so a later dispatch to a capable session sets
+// it 0→1 again and the queue_dispatched trigger restores the history flag.
+func (s *Store) MarkFCMSkipped(ctx context.Context, device string, seq int64) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE queue SET dispatched=0 WHERE device=? AND seq=? AND op='fcm'", device, seq); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE history SET dispatched=0 WHERE device=? AND seq=? AND op='fcm' AND acked IS NULL", device, seq)
+		return err
+	})
+}
+
 // FCMCreds returns the decrypted credentials and generation for a device.
 func (s *Store) FCMCreds(ctx context.Context, device string) (androidID string, token uint64, generation int64, err error) {
 	var ct, nonce []byte
@@ -159,6 +195,27 @@ func (s *Store) ListFCMEnabled(ctx context.Context) ([]FCMDevice, error) {
 		if err := rows.Scan(&d.Device, &d.AndroidID, &d.Generation, &d.LastCheckin, &d.UpdatedAt); err != nil {
 			return nil, err
 		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ListFCMDevices returns every device holding FCM credentials, enabled or
+// paused, for the admin pages.
+func (s *Store) ListFCMDevices(ctx context.Context) ([]FCMDevice, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT device,enabled,android_id,generation,coalesce(last_checkin,0),updated_at FROM fcm_devices WHERE token_cipher IS NOT NULL ORDER BY device")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FCMDevice
+	for rows.Next() {
+		d := FCMDevice{HasCreds: true}
+		var enabled int
+		if err := rows.Scan(&d.Device, &enabled, &d.AndroidID, &d.Generation, &d.LastCheckin, &d.UpdatedAt); err != nil {
+			return nil, err
+		}
+		d.Enabled = enabled != 0
 		out = append(out, d)
 	}
 	return out, rows.Err()
@@ -313,6 +370,67 @@ func (s *Store) FCMStats(ctx context.Context, device string, now int64) ([]FCMAp
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// FCMTotals is one device's counters summed over the last 24 hours.
+type FCMTotals struct {
+	Recv      int64 `json:"recv"`
+	Delivered int64 `json:"delivered"`
+	Failed    int64 `json:"failed"`
+	Filtered  int64 `json:"filtered"`
+}
+
+// FCMDeviceTotals returns 24-hour counters per device.
+func (s *Store) FCMDeviceTotals(ctx context.Context, now int64) (map[string]FCMTotals, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT device,sum(recv),sum(delivered),sum(failed),sum(filtered)
+		FROM fcm_stats WHERE bucket>=? GROUP BY device`, now-24*3600000)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]FCMTotals{}
+	for rows.Next() {
+		var device string
+		var t FCMTotals
+		if err := rows.Scan(&device, &t.Recv, &t.Delivered, &t.Failed, &t.Filtered); err != nil {
+			return nil, err
+		}
+		out[device] = t
+	}
+	return out, rows.Err()
+}
+
+// FCMHour is one hourly bucket of relayed FCM messages across all devices.
+type FCMHour struct {
+	T         int64 `json:"t"`
+	Recv      int64 `json:"recv"`
+	Delivered int64 `json:"delivered"`
+	Failed    int64 `json:"failed"`
+}
+
+// FCMSeries returns 24 hourly buckets starting at start (ms, hour-aligned).
+func (s *Store) FCMSeries(ctx context.Context, start int64) ([24]FCMHour, error) {
+	var hours [24]FCMHour
+	const step = 3600000
+	for i := range hours {
+		hours[i].T = start + int64(i)*step
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT bucket,sum(recv),sum(delivered),sum(failed) FROM fcm_stats
+		WHERE bucket>=? AND bucket<? GROUP BY bucket`, start, start+24*step)
+	if err != nil {
+		return hours, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h FCMHour
+		if err := rows.Scan(&h.T, &h.Recv, &h.Delivered, &h.Failed); err != nil {
+			return hours, err
+		}
+		if i := (h.T - start) / step; i >= 0 && i < 24 {
+			hours[i] = h
+		}
+	}
+	return hours, rows.Err()
 }
 
 // --- enqueue ---

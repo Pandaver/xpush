@@ -45,6 +45,8 @@ type DeviceStatus struct {
 	Heartbeats     int64       `json:"heartbeats_24h"`
 	AvgInterval    *float64    `json:"avg_interval_ms"`
 	Pending        int64       `json:"pending"`
+	// PendingFCM is the part of Pending that is relayed FCM (e.g. waiting for a heartbeat).
+	PendingFCM int64 `json:"pending_fcm"`
 }
 
 type Stats struct {
@@ -59,15 +61,20 @@ type Stats struct {
 	} `json:"latency_ms"`
 }
 
+// apiOnly limits a history query to pushes sent through the API or the admin
+// page; relayed FCM messages have their own counters (fcm_stats).
+const apiOnly = "coalesce(op,'')<>'fcm'"
+
+// Stats summarizes API pushes over the last 24 hours.
 func (s *Store) Stats(ctx context.Context, now time.Time) (Stats, error) {
 	out := Stats{Failures: map[string]int64{}}
 	cutoff := now.Add(-24 * time.Hour).UnixMilli()
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE recall_result<>'removed'),
-			count(*) FILTER (WHERE recall_result='removed') FROM history WHERE ts>=?`, cutoff).Scan(&out.Sent, &out.Removed); err != nil {
+			count(*) FILTER (WHERE recall_result='removed') FROM history WHERE ts>=? AND `+apiOnly, cutoff).Scan(&out.Sent, &out.Removed); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT coalesce(result,''),count(*) FROM history WHERE acked>=? GROUP BY coalesce(result,'')", cutoff)
+		rows, err := tx.QueryContext(ctx, "SELECT coalesce(result,''),count(*) FROM history WHERE acked>=? AND "+apiOnly+" GROUP BY coalesce(result,'')", cutoff)
 		if err != nil {
 			return err
 		}
@@ -92,7 +99,7 @@ func (s *Store) Stats(ctx context.Context, now time.Time) (Stats, error) {
 		}
 		return tx.QueryRowContext(ctx, `WITH ranked AS (
 			SELECT max(0,acked-ts) AS ms,row_number() OVER (ORDER BY acked-ts) AS rank
-			FROM history WHERE acked>=? AND coalesce(result,'')='')
+			FROM history WHERE acked>=? AND coalesce(result,'')='' AND `+apiOnly+`)
 			SELECT max(CASE WHEN rank=? THEN ms END),max(CASE WHEN rank=? THEN ms END),max(ms) FROM ranked`,
 			cutoff, (out.Delivered+1)/2, (out.Delivered*95+99)/100).Scan(&out.Latency.P50, &out.Latency.P95, &out.Latency.Max)
 	})

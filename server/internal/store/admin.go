@@ -175,9 +175,9 @@ func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, rec
 			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT bucket,sum(sent),sum(delivered),sum(failed),sum(removed) FROM (
- SELECT (ts-?)/? AS bucket,sum(recall_result<>'removed') AS sent,0 AS delivered,0 AS failed,sum(recall_result='removed') AS removed FROM history WHERE ts>=? AND ts<? GROUP BY bucket
+ SELECT (ts-?)/? AS bucket,sum(recall_result<>'removed') AS sent,0 AS delivered,0 AS failed,sum(recall_result='removed') AS removed FROM history WHERE ts>=? AND ts<? AND `+apiOnly+` GROUP BY bucket
  UNION ALL SELECT (acked-?)/? AS bucket,0,count(CASE WHEN coalesce(result,'')='' THEN 1 END),count(CASE WHEN result<>'' THEN 1 END),0
- FROM history WHERE acked>=? AND acked<? GROUP BY bucket) GROUP BY bucket`, start, step, start, end, start, step, start, end)
+ FROM history WHERE acked>=? AND acked<? AND `+apiOnly+` GROUP BY bucket) GROUP BY bucket`, start, step, start, end, start, step, start, end)
 		if err != nil {
 			return err
 		}
@@ -196,7 +196,7 @@ func (s *Store) History(ctx context.Context, now time.Time) (hours [24]Hour, rec
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		recent, err = historyItems(ctx, tx, now, HistoryFilter{}, 6, 0)
+		recent, err = historyItems(ctx, tx, now, HistoryFilter{Source: "api"}, 6, 0)
 		return err
 	})
 	return
