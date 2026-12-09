@@ -4,6 +4,7 @@ mod control;
 mod delivery;
 mod diagnostics;
 mod fcm;
+mod freeze;
 mod heartbeat;
 mod icons;
 mod injector;

@@ -1,5 +1,6 @@
 use crate::{
     clock::{short, Clock},
+    freeze,
     icons::{normalize, Icons},
     log::Log,
     notifier::{deterministic, Post},
@@ -10,8 +11,9 @@ use futures_util::{
     FutureExt,
 };
 use serde_json::{json, Value};
-use std::{cell::RefCell, io, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, io, path::PathBuf, rc::Rc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::sleep;
 pub type Outcome = Option<String>;
 pub enum Command {
     Icon(String, oneshot::Sender<Option<String>>),
@@ -77,12 +79,18 @@ impl Delivery {
         if !matches!(op, "post" | "cancel" | "fcm") {
             return Some("bad_request".into());
         }
-        // Relayed FCM goes to the root injector, not the per-app notifier, and
-        // is not subject to the local allow_packages filter (the server already
-        // applied the device's FCM allow list).
+        // Relayed FCM is not subject to the local allow_packages filter (the
+        // server already applied the device's FCM allow list). A notification
+        // message (carries a displayable title/body) is shown by the per-app
+        // notifier, which works even while the target app is frozen. A data
+        // message must be processed by the app itself, so it is injected as a
+        // c2dm broadcast after thawing the app.
         if op == "fcm" {
             drop(guard);
-            return self.deliver_fcm(seq, m).await;
+            if let Some(notify) = fcm_notification(m) {
+                return self.deliver_notify(seq, notify).await;
+            }
+            return self.deliver_inject(seq, m).await;
         }
         if !self.allow.is_empty() && !self.allow.iter().any(|p| p == to) {
             return Some("not_allowed".into());
@@ -141,9 +149,24 @@ impl Delivery {
         }
     }
 
-    async fn deliver_fcm(&self, seq: u64, m: &Value) -> Outcome {
+    // A data-message FCM: inject it as a c2dm broadcast so the app processes
+    // it. The app is usually frozen by a background freezer, which would queue
+    // and swallow the broadcast, so thaw it first and hold it thawed across the
+    // injection plus a short processing window; the freezer re-freezes after.
+    async fn deliver_inject(&self, seq: u64, m: &Value) -> Outcome {
         let request = json!({"op":"fcm","seq":seq,"m":m});
-        match self.inject.inject(request.clone()).await {
+        let files = freeze::freeze_files(m["to"].as_str().unwrap_or(""));
+        let hold = (!files.is_empty()).then(move || {
+            tokio::task::spawn_local(async move {
+                // Self-bounded (~6s) so a cancelled delivery can never leak a
+                // forever-thawing loop; the caller aborts it earlier.
+                for _ in 0..40 {
+                    freeze::thaw(&files);
+                    sleep(Duration::from_millis(150)).await;
+                }
+            })
+        });
+        let outcome = match self.inject.inject(request.clone()).await {
             Ok(()) => None,
             // "temporary" is a crashed or empty spawn; one short retry bounds
             // the duplicate risk from a lost reply while covering a transient
@@ -155,6 +178,64 @@ impl Delivery {
             // Deterministic (no_receiver/no_package/bad_request/inject_failed):
             // ack so it never blocks later notifications.
             Err(e) => Some(e),
+        };
+        if let Some(hold) = hold {
+            // Keep the app thawed a little longer so its receiver finishes and
+            // posts the notification before the freezer re-freezes it.
+            sleep(Duration::from_millis(3000)).await;
+            hold.abort();
+        }
+        outcome
+    }
+
+    // A notification-message FCM: show it with the per-app notifier (as the
+    // target app), which needs no running app process and so is immune to
+    // freezing. No uploaded icon exists, so the notifier uses the app's own.
+    async fn deliver_notify(&self, seq: u64, m: Value) -> Outcome {
+        let request = json!({"op":"post","seq":seq,"m":m});
+        match self.post.post(request.clone()).await {
+            Ok(()) => None,
+            Err(ref e) if deterministic(e) => Some(e.clone()),
+            Err(_) => match self.post.post(request).await {
+                Ok(()) => None,
+                Err(e) => Some(e),
+            },
         }
     }
+}
+
+// If a relayed FCM message carries a displayable notification payload
+// (`gcm.notification.title`/`body`), build a notifier post for it; otherwise
+// None, meaning it is a data message that must be injected into the app.
+fn fcm_notification(m: &Value) -> Option<Value> {
+    let data = m.get("data")?.as_object()?;
+    let get = |k: &str| data.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let (title, body) = (get("gcm.notification.title"), get("gcm.notification.body"));
+    if title.is_none() && body.is_none() {
+        return None;
+    }
+    let to = m.get("to")?.as_str()?;
+    let mut out = json!({
+        "op": "post",
+        "to": to,
+        "user_id": m.get("user_id").and_then(Value::as_i64).unwrap_or(0),
+    });
+    if let Some(v) = title {
+        out["title"] = json!(v);
+    }
+    if let Some(v) = body {
+        out["body"] = json!(v);
+    }
+    // Only a real deep link is usable; click_action is an intent action the
+    // notifier can't honour, so leave it out (tap then opens the app home).
+    if let Some(v) = get("gcm.notification.link") {
+        out["link"] = json!(v);
+    }
+    if let Some(v) = get("gcm.notification.android_channel_id") {
+        out["channel"] = json!(v);
+    }
+    if let Some(v) = m.get("collapse_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        out["collapse_id"] = json!(v);
+    }
+    Some(out)
 }
