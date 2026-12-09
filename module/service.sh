@@ -19,6 +19,7 @@ stop() {
         kill -TERM "$child" 2>/dev/null
         wait "$child" 2>/dev/null
     fi
+    "$DAEMON" gms_clear 9>&- </dev/null >/dev/null 2>&1 || log "gms_clear failed"
     exit 0
 }
 trap stop TERM INT HUP
@@ -81,6 +82,8 @@ while [ ! -e "$DATA/disable" ]; do
     code=$?
     child=
     rm -f "$DATA/daemon.pid"
+    # However the daemon died, give GMS its own push connection back.
+    "$DAEMON" gms_clear 9>&- </dev/null >/dev/null 2>&1 || log "gms_clear failed"
     [ ! -e "$DATA/disable" ] || break
     if [ "$code" -eq 0 ]; then delay=5; continue; fi
     if [ "$(($(boot_seconds) - start))" -gt 600 ]; then delay=5; fi

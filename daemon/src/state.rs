@@ -124,6 +124,10 @@ pub struct Saved {
     pub ack: u64,
     pub nets: Networks,
     pub boot_id: String,
+    /// Block GMS's own FCM connection while the takeover is healthy; None means
+    /// the default, on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gms_block: Option<bool>,
 }
 pub struct Store {
     pub saved: RefCell<Saved>,

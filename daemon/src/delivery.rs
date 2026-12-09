@@ -15,6 +15,7 @@ use std::{cell::RefCell, io, path::PathBuf, rc::Rc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
 pub type Outcome = Option<String>;
+const GMS: &str = "com.google.android.gms";
 pub enum Command {
     Icon(String, oneshot::Sender<Option<String>>),
     /// seq, outcome, whether it was a relayed FCM message, done.
@@ -88,8 +89,11 @@ impl Delivery {
         // c2dm broadcast after thawing the app.
         if op == "fcm" {
             drop(guard);
-            if let Some(notify) = fcm_notification(m) {
-                return self.deliver_notify(seq, notify).await;
+            // GMS's own messages always go to GMS, never shown in its name.
+            if to != GMS {
+                if let Some(notify) = fcm_notification(m) {
+                    return self.deliver_notify(seq, notify).await;
+                }
             }
             return self.deliver_inject(seq, m).await;
         }

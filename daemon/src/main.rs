@@ -5,6 +5,7 @@ mod delivery;
 mod diagnostics;
 mod fcm;
 mod freeze;
+mod gms;
 mod heartbeat;
 mod icons;
 mod injector;
@@ -112,6 +113,10 @@ async fn run(
         link: Default::default(),
     });
     let bridge = fcm::Bridge::new();
+    let gms_state = Rc::new(gms::State::default());
+    // Unverified until the first evaluation has checked the kernel.
+    gms_state.dirty.set(true);
+    let gms_events = events.subscribe();
     let engine = conn::Engine {
         config,
         clock: alarm.clone(),
@@ -125,24 +130,51 @@ async fn run(
         log: log.clone(),
         bridge: bridge.clone(),
     };
+    let control = control::Ctx {
+        stats: stats.clone(),
+        delivery,
+        bridge: bridge.clone(),
+        store: engine.store.clone(),
+        gms: gms_state.clone(),
+    };
+    let blocker = gms::run(
+        gms_state,
+        bridge.clone(),
+        engine.store.clone(),
+        alarm.clone(),
+        locks.clone(),
+        gms_events,
+        log.clone(),
+    );
     let services = async {
         tokio::select! {
             r=alarm.drive()=>r,r=engine.run()=>r,r=netmon::listen(routes,events)=>r,
-            r=control::serve(listener,stats.clone(),delivery,bridge.clone())=>r
+            r=control::serve(listener,control)=>r,r=blocker=>r
         }
     };
-    let services = monitor.drive(&locks, services);
-    tokio::pin!(services);
-    loop {
-        tokio::select! {
-            _=term.recv()=>return Ok(None),_=int.recv()=>return Ok(None),
-            r=&mut services=>return r.map(|_|None),
-            _=hup.recv()=>match state::Config::read(path){
-                Ok(new)=>{log.write("info","reloading configuration");return Ok(Some(new));}
-                Err(e)=>state::report(&stats,&log,&format!("configuration reload: {e}"))
+    let out = {
+        let services = monitor.drive(&locks, services);
+        tokio::pin!(services);
+        loop {
+            tokio::select! {
+                _=term.recv()=>break Ok(None),_=int.recv()=>break Ok(None),
+                r=&mut services=>break r.map(|_|None),
+                _=hup.recv()=>match state::Config::read(path){
+                    Ok(new)=>{log.write("info","reloading configuration");break Ok(Some(new));}
+                    Err(e)=>state::report(&stats,&log,&format!("configuration reload: {e}"))
+                }
             }
         }
+        // `services` drops here, killing any iptables call still in flight, so
+        // it cannot re-add a rule after the cleanup below.
+    };
+    // Nothing relays for GMS once this run ends: give it its connection back.
+    match gms::clear_sync() {
+        Ok(0) => {}
+        Ok(_) => log.write("info", "gms: unblocked (stopping)"),
+        Err(e) => log.write("warn", &format!("gms: unblock failed on exit: {e}")),
     }
+    out
 }
 fn entry() -> io::Result<bool> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -153,10 +185,30 @@ fn entry() -> io::Result<bool> {
         [cmd]
             if matches!(
                 cmd.as_str(),
-                "fcm_status" | "fcm_enable" | "fcm_disable" | "fcm_refresh" | "fcm_resume"
+                "fcm_status"
+                    | "fcm_enable"
+                    | "fcm_disable"
+                    | "fcm_refresh"
+                    | "fcm_resume"
+                    | "gms_block_on"
+                    | "gms_block_off"
             ) =>
         {
             return control::client(cmd)
+        }
+        // Run by the supervisor after the daemon exited, however it died.
+        [cmd] if cmd == "gms_clear" => {
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open("/data/adb/xpush/xpushd.lock")?;
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return Err(io::Error::other("xpushd is running"));
+            }
+            let removed = gms::clear_sync()?;
+            println!("{{\"ok\":true,\"removed\":{removed}}}");
+            return Ok(true);
         }
         [cmd, m] if cmd == "notify" => {
             let value: serde_json::Value = serde_json::from_str(m)?;
@@ -187,6 +239,10 @@ fn entry() -> io::Result<bool> {
         .write(true)
         .open(dir.join("xpushd.lock"))?;
     clock::checked(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) })?;
+    // A block left by a daemon that was killed would cut GMS off while nothing
+    // relays for it. Before the configuration is read: a bad one must not keep
+    // it in place.
+    let _ = gms::clear_sync();
     let path = Path::new(path);
     let mut config = state::Config::read(path)?;
     let mut stats = None;

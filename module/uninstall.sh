@@ -12,6 +12,15 @@ umask 077
 touch "$DATA/disable" || exit 1
 if pid=$(supervisor_pid 2>/dev/null); then kill -TERM "$pid" 2>/dev/null; fi
 if pid=$(daemon_pid 2>/dev/null); then kill -TERM "$pid" 2>/dev/null; fi
+# The daemon lifts its GMS block on exit; clear it here too in case it was killed hard.
+for t in iptables ip6tables; do
+    $t -w 5 -S OUTPUT 2>/dev/null | grep -- '-j XPUSH_GMS$' | sed 's/^-A /-D /' | while read -r rule; do
+        # shellcheck disable=SC2086
+        $t -w 5 $rule 2>/dev/null
+    done
+    $t -w 5 -F XPUSH_GMS 2>/dev/null
+    $t -w 5 -X XPUSH_GMS 2>/dev/null
+done
 # Reap the supervisor before removing its pid files and state.
 exec 9>"$DATA/service.lock" || exit 1
 flock -x 9 || exit 1

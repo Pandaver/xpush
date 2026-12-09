@@ -136,6 +136,19 @@ pub struct Bridge {
     /// Woken whenever a status arrives, so a control command can wait briefly
     /// for the server's reply instead of returning a stale snapshot.
     pub updated: Notify,
+    /// The connected server relays GMS's own messages and reports relay health
+    /// changes ("fcm_gms"): only then may GMS's own connection be blocked.
+    server_gms: Cell<bool>,
+    /// A server connection is up (between hello and disconnect).
+    online: Cell<bool>,
+    /// Bumped on every hello and disconnect.
+    conn_gen: Cell<u64>,
+    /// Boot-clock ms since when no status from the current connection has
+    /// confirmed the relay; None once one has. Starts unconfirmed, and a
+    /// disconnect starts it again.
+    unconfirmed_since: Cell<Option<u64>>,
+    /// Woken when the GMS block may need re-evaluating (connection or setting).
+    pub gms_changed: Notify,
 }
 
 impl Bridge {
@@ -152,13 +165,44 @@ impl Bridge {
             version: Cell::new(0),
             notify: Notify::new(),
             updated: Notify::new(),
+            server_gms: Cell::new(false),
+            online: Cell::new(false),
+            conn_gen: Cell::new(0),
+            unconfirmed_since: Cell::new(Some(crate::clock::boot())),
+            gms_changed: Notify::new(),
         })
+    }
+    /// Records the server connection going down (boot-clock ms): the last
+    /// status no longer describes a live relay.
+    pub fn set_offline(&self, now: u64) {
+        if self.unconfirmed_since.get().is_none() {
+            self.unconfirmed_since.set(Some(now));
+        }
+        self.online.set(false);
+        self.conn_gen.set(self.conn_gen.get() + 1);
+        self.gms_changed.notify_one();
+    }
+    pub fn conn_gen(&self) -> u64 {
+        self.conn_gen.get()
+    }
+    pub fn online(&self) -> bool {
+        self.online.get()
+    }
+    pub fn unconfirmed_since(&self) -> Option<u64> {
+        self.unconfirmed_since.get()
+    }
+    pub fn server_gms(&self) -> bool {
+        self.server_gms.get()
     }
     /// Records whether the connected server advertised the fcm capability, and
     /// whether it echoes control frame ids ("fcm_id").
-    pub fn set_server_fcm(&self, yes: bool, ids: bool) {
+    pub fn set_server_fcm(&self, yes: bool, ids: bool, gms: bool) {
         self.server_fcm.set(yes);
         self.server_ids.set(ids);
+        self.server_gms.set(gms);
+        self.online.set(true);
+        self.conn_gen.set(self.conn_gen.get() + 1);
+        self.gms_changed.notify_one();
     }
     pub fn server_ids(&self) -> bool {
         self.server_ids.get()
@@ -197,6 +241,11 @@ impl Bridge {
         )
     }
     pub fn set_status(&self, v: Value) {
+        // A status frame from the server on this connection (not a local
+        // error placeholder) confirms the relay's state.
+        if v.get("enabled").is_some() {
+            self.unconfirmed_since.set(None);
+        }
         if let Some(id) = v.get("id").and_then(Value::as_u64) {
             let mut replies = self.replies.borrow_mut();
             if replies.len() == 8 {

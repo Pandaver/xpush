@@ -65,13 +65,23 @@ pub fn client(command: &str) -> io::Result<bool> {
     println!("{result}");
     Ok(result["ok"] != false)
 }
-async fn handle(
-    stream: UnixStream,
-    stats: Stats,
-    delivery: Rc<Delivery>,
-    serial: Rc<Cell<u64>>,
-    bridge: Rc<crate::fcm::Bridge>,
-) -> io::Result<()> {
+/// What the control socket works on.
+#[derive(Clone)]
+pub struct Ctx {
+    pub stats: Stats,
+    pub delivery: Rc<Delivery>,
+    pub bridge: Rc<crate::fcm::Bridge>,
+    pub store: Rc<crate::state::Store>,
+    pub gms: Rc<crate::gms::State>,
+}
+async fn handle(stream: UnixStream, ctx: Ctx, serial: Rc<Cell<u64>>) -> io::Result<()> {
+    let Ctx {
+        stats,
+        delivery,
+        bridge,
+        store,
+        gms,
+    } = ctx;
     let mut conn = BufReader::new(stream);
     let mut line = String::new();
     {
@@ -115,7 +125,26 @@ async fn handle(
         let id = bridge.next_id();
         let answer =
             await_status(&stats, &bridge, id, || bridge.request_status(id), |_| true).await;
-        answered(answer, &bridge)
+        let mut v = answered(answer, &bridge);
+        // Let the block follow the fresh status, then report it with GMS's own
+        // view of its connection.
+        let gen = gms.want_gen.get() + 1;
+        gms.want_gen.set(gen);
+        bridge.gms_changed.notify_one();
+        crate::gms::settle(&gms, gen).await;
+        v["gms"] = crate::gms::report(&gms, &store, true).await;
+        v
+    } else if let Some(on) = match cmd {
+        "gms_block_on" => Some(true),
+        "gms_block_off" => Some(false),
+        _ => None,
+    } {
+        store.update(|s| s.gms_block = Some(on))?;
+        let gen = gms.want_gen.get() + 1;
+        gms.want_gen.set(gen);
+        bridge.gms_changed.notify_one();
+        crate::gms::settle(&gms, gen).await;
+        json!({"ok":true,"gms":crate::gms::report(&gms, &store, false).await})
     } else if let Some(mode) = match cmd {
         "fcm_enable" => Some(CredsMode::Enable),
         "fcm_refresh" => Some(CredsMode::Refresh),
@@ -236,12 +265,7 @@ async fn await_status(
         }
     }
 }
-pub async fn serve(
-    listener: UnixListener,
-    stats: Stats,
-    delivery: Rc<Delivery>,
-    bridge: Rc<crate::fcm::Bridge>,
-) -> io::Result<()> {
+pub async fn serve(listener: UnixListener, ctx: Ctx) -> io::Result<()> {
     let serial = Rc::new(Cell::new(wall() * 1000));
     let slots = std::sync::Arc::new(Semaphore::new(16));
     loop {
@@ -252,15 +276,10 @@ pub async fn serve(
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
         };
-        let (stats, delivery, serial, bridge) = (
-            stats.clone(),
-            delivery.clone(),
-            serial.clone(),
-            bridge.clone(),
-        );
+        let (ctx, serial) = (ctx.clone(), serial.clone());
         tokio::task::spawn_local(async move {
             let _slot = slot;
-            let _ = handle(stream, stats, delivery, serial, bridge).await;
+            let _ = handle(stream, ctx, serial).await;
         });
     }
 }

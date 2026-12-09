@@ -167,6 +167,11 @@ fn lookup_on(netid: u32, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     unsafe { libc::freeaddrinfo(list) };
     Ok(addrs)
 }
+/// Looks `host` up through the system resolver (the VPN's, if one is on: its
+/// answers are what other apps connect to).
+pub async fn resolve_host(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    short(5, resolve(host, port, None)).await
+}
 async fn resolve(host: &str, port: u16, netid: Option<u32>) -> io::Result<Vec<SocketAddr>> {
     let host = host
         .strip_prefix('[')
@@ -337,6 +342,7 @@ async fn hello(
             bridge.set_server_fcm(
                 caps.iter().any(|c| c == "fcm"),
                 caps.iter().any(|c| c == "fcm_id"),
+                caps.iter().any(|c| c == "fcm_gms"),
             );
             if !epoch.is_empty() {
                 return Ok(epoch);
@@ -475,6 +481,7 @@ impl Engine {
                 s.connected = false;
                 s.net_type = None;
                 s.connected_since = None;
+                self.bridge.set_offline(self.clock.now());
             }
             let error = result.unwrap_err();
             if let Disconnect::State(e) = error {
