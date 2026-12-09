@@ -820,6 +820,35 @@ async fn temporary_failure_has_one_immediate_retry_and_five_alarm_retries() {
 fn protocol_shapes_and_invalid_frames() {
     use protocol::*;
     assert_eq!(encode(&Outgoing::Ping), r#"{"t":"p"}"#);
+    let creds = |refresh, resume, id| {
+        encode(&Outgoing::FcmCreds {
+            android_id: "1",
+            security_token: "2",
+            refresh,
+            resume,
+            id,
+        })
+    };
+    assert_eq!(
+        creds(false, false, 0),
+        r#"{"t":"fcm_creds","android_id":"1","security_token":"2"}"#
+    );
+    assert_eq!(
+        creds(true, false, 3),
+        r#"{"t":"fcm_creds","android_id":"1","security_token":"2","refresh":true,"id":3}"#
+    );
+    assert_eq!(
+        creds(false, true, 4),
+        r#"{"t":"fcm_creds","android_id":"1","security_token":"2","resume":true,"id":4}"#
+    );
+    assert_eq!(
+        encode(&Outgoing::FcmDisable { id: 0 }),
+        r#"{"t":"fcm_disable"}"#
+    );
+    assert_eq!(
+        encode(&Outgoing::FcmStatus { id: 5 }),
+        r#"{"t":"fcm_status","id":5}"#
+    );
     assert!(matches!(parse(r#"{"t":"P"}"#), Ok(Incoming::Pong)));
     assert!(matches!(
         parse(r#"{"t":"icon","sha":"a","err":"not_found"}"#),
@@ -963,6 +992,8 @@ fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
         "reconnects",
         "msgs_received",
         "msgs_failed",
+        "fcm_received",
+        "fcm_failed",
         "last_msg_at",
         "notifier_restarts",
         "uevent_active",
@@ -991,7 +1022,34 @@ fn recent_is_bounded_newest_first_and_truncates_unicode() {
     assert_eq!(s.recent[0].at, 2);
     assert!(!s.recent[0].ok);
     assert_eq!(s.recent[1].title, "推📨".repeat(20));
+    assert_eq!(s.recent[1].op, "post");
     assert!(s.recent.iter().skip(1).map(|r| r.seq).eq((5..=23).rev()));
+    s.record(24, &json!({"op":"fcm","to":"com.relay"}), None, 3456, 9);
+    assert_eq!(
+        (s.recent[0].op.as_str(), s.recent[0].title.as_str()),
+        ("fcm", "")
+    );
+}
+#[tokio::test(flavor = "current_thread")]
+async fn fcm_bridge_tracks_enabled_and_wakes_waiters() {
+    let bridge = fcm::Bridge::new();
+    assert_ne!(bridge.status()["enabled"], true);
+    let waiter = bridge.updated.notified();
+    tokio::pin!(waiter);
+    waiter.as_mut().enable();
+    bridge.set_status(json!({"enabled":true,"mcs":"connected"}));
+    timeout(Duration::from_millis(50), waiter).await.unwrap();
+    assert_eq!(bridge.version(), 1);
+    assert!(bridge.next_id() > 0 && bridge.next_id() != bridge.next_id());
+    bridge.request_status(7);
+    assert_eq!(bridge.take().1, Some(7));
+    assert_eq!(bridge.take().1, None);
+    // A tagged answer stays findable after a later frame replaced the status.
+    bridge.set_status(json!({"id":7,"enabled":true}));
+    bridge.set_status(json!({"id":8,"enabled":false}));
+    assert_eq!(bridge.reply(7).unwrap()["enabled"], true);
+    assert_eq!(bridge.status()["id"], 8);
+    assert!(bridge.reply(9).is_none());
 }
 #[tokio::test(flavor = "current_thread")]
 async fn real_timerfd_shared_deadline_and_cancellation() {

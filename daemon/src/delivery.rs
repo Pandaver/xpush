@@ -17,7 +17,8 @@ use tokio::time::sleep;
 pub type Outcome = Option<String>;
 pub enum Command {
     Icon(String, oneshot::Sender<Option<String>>),
-    Ack(u64, Outcome, oneshot::Sender<()>),
+    /// seq, outcome, whether it was a relayed FCM message, done.
+    Ack(u64, Outcome, bool, oneshot::Sender<()>),
 }
 pub type Link = mpsc::Sender<Command>;
 #[derive(Default)]

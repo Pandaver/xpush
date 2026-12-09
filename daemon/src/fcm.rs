@@ -91,8 +91,26 @@ use tokio::sync::Notify;
 
 /// A queued FCM control action to send on the live WS connection.
 pub enum Pending {
-    Enable(Creds),
-    Disable,
+    /// Upload credentials; `id` tags the frame so its reply can be matched.
+    Enable {
+        creds: Creds,
+        mode: CredsMode,
+        id: u64,
+    },
+    Disable {
+        id: u64,
+    },
+}
+
+/// How an upload relates to what the server holds. Refresh and Resume only
+/// update a credential the server still has (the server refuses them after the
+/// admin cleared it), so only Enable, which the page asks consent for, can
+/// create one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CredsMode {
+    Enable,
+    Refresh,
+    Resume,
 }
 
 /// Bridge couples the control socket (WebUI) to the server connection: the
@@ -100,25 +118,58 @@ pub enum Pending {
 /// loop drains them, and inbound status replies land back here for the WebUI.
 pub struct Bridge {
     pending: RefCell<Option<Pending>>,
-    want_status: RefCell<bool>,
+    /// Id of the requested status query, 0 when none is waiting to be sent.
+    want_status: Cell<u64>,
+    next_id: Cell<u64>,
+    /// A control command that changes the takeover is in flight.
+    pub writing: Cell<bool>,
     status: RefCell<Value>,
     server_fcm: Cell<bool>,
+    server_ids: Cell<bool>,
+    /// The last few tagged replies, so a waiter still finds its answer when another
+    /// status frame overwrote `status` before it ran.
+    replies: RefCell<std::collections::VecDeque<(u64, Value)>>,
+    /// Bumped on every status update, so a waiter can tell a fresh reply from the
+    /// snapshot it started with.
+    version: Cell<u64>,
     pub notify: Notify,
+    /// Woken whenever a status arrives, so a control command can wait briefly
+    /// for the server's reply instead of returning a stale snapshot.
+    pub updated: Notify,
 }
 
 impl Bridge {
     pub fn new() -> Rc<Self> {
         Rc::new(Self {
             pending: RefCell::new(None),
-            want_status: RefCell::new(false),
+            want_status: Cell::new(0),
+            next_id: Cell::new(0),
+            writing: Cell::new(false),
             status: RefCell::new(json!({"mcs":"unknown"})),
             server_fcm: Cell::new(false),
+            server_ids: Cell::new(false),
+            replies: RefCell::new(std::collections::VecDeque::with_capacity(8)),
+            version: Cell::new(0),
             notify: Notify::new(),
+            updated: Notify::new(),
         })
     }
-    /// Records whether the connected server advertised the fcm capability.
-    pub fn set_server_fcm(&self, yes: bool) {
+    /// Records whether the connected server advertised the fcm capability, and
+    /// whether it echoes control frame ids ("fcm_id").
+    pub fn set_server_fcm(&self, yes: bool, ids: bool) {
         self.server_fcm.set(yes);
+        self.server_ids.set(ids);
+    }
+    pub fn server_ids(&self) -> bool {
+        self.server_ids.get()
+    }
+    /// The reply that echoed `id`, if it arrived recently.
+    pub fn reply(&self, id: u64) -> Option<Value> {
+        self.replies
+            .borrow()
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, v)| v.clone())
     }
     pub fn server_fcm(&self) -> bool {
         self.server_fcm.get()
@@ -127,19 +178,38 @@ impl Bridge {
         *self.pending.borrow_mut() = Some(p);
         self.notify.notify_one();
     }
-    pub fn request_status(&self) {
-        *self.want_status.borrow_mut() = true;
+    pub fn request_status(&self, id: u64) {
+        self.want_status.set(id);
         self.notify.notify_one();
     }
-    /// Takes the queued action and whether a status refresh was requested.
-    pub fn take(&self) -> (Option<Pending>, bool) {
+    /// A fresh id for a control frame; never 0, which means "untagged".
+    pub fn next_id(&self) -> u64 {
+        let id = self.next_id.get().wrapping_add(1).max(1);
+        self.next_id.set(id);
+        id
+    }
+    /// Takes the queued action and the id of a requested status query, if any.
+    pub fn take(&self) -> (Option<Pending>, Option<u64>) {
+        let status = self.want_status.replace(0);
         (
             self.pending.borrow_mut().take(),
-            std::mem::replace(&mut *self.want_status.borrow_mut(), false),
+            (status != 0).then_some(status),
         )
     }
     pub fn set_status(&self, v: Value) {
+        if let Some(id) = v.get("id").and_then(Value::as_u64) {
+            let mut replies = self.replies.borrow_mut();
+            if replies.len() == 8 {
+                replies.pop_front();
+            }
+            replies.push_back((id, v.clone()));
+        }
         *self.status.borrow_mut() = v;
+        self.version.set(self.version.get() + 1);
+        self.updated.notify_waiters();
+    }
+    pub fn version(&self) -> u64 {
+        self.version.get()
     }
     pub fn status(&self) -> Value {
         self.status.borrow().clone()

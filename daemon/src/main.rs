@@ -153,7 +153,7 @@ fn entry() -> io::Result<bool> {
         [cmd]
             if matches!(
                 cmd.as_str(),
-                "fcm_status" | "fcm_enable" | "fcm_disable" | "fcm_refresh"
+                "fcm_status" | "fcm_enable" | "fcm_disable" | "fcm_refresh" | "fcm_resume"
             ) =>
         {
             return control::client(cmd)

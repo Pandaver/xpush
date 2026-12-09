@@ -54,11 +54,26 @@ pub enum Outgoing<'a> {
     FcmCreds {
         android_id: &'a str,
         security_token: &'a str,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        resume: bool,
+        #[serde(skip_serializing_if = "is_zero")]
+        id: u64,
     },
     #[serde(rename = "fcm_disable")]
-    FcmDisable,
+    FcmDisable {
+        #[serde(skip_serializing_if = "is_zero")]
+        id: u64,
+    },
     #[serde(rename = "fcm_status")]
-    FcmStatus,
+    FcmStatus {
+        #[serde(skip_serializing_if = "is_zero")]
+        id: u64,
+    },
+}
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 pub fn parse(text: &str) -> io::Result<Incoming> {
     serde_json::from_str(text)

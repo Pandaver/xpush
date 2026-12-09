@@ -187,6 +187,8 @@ const RECENT_LIMIT: usize = 20;
 #[derive(Serialize)]
 pub struct Recent {
     pub seq: u64,
+    /// "post", "cancel" or "fcm" (relayed FCM, which carries no title).
+    pub op: String,
     pub at: u64,
     pub to: String,
     pub title: String,
@@ -224,6 +226,9 @@ pub struct Status {
     pub msgs_received: u64,
     pub recent: VecDeque<Recent>,
     pub msgs_failed: BTreeMap<String, u64>,
+    /// Relayed FCM messages, counted apart from pushes.
+    pub fcm_received: u64,
+    pub fcm_failed: BTreeMap<String, u64>,
     pub last_msg_at: Option<u64>,
     pub notifier_restarts: u64,
     pub notifiers: Vec<NotifierStatus>,
@@ -270,6 +275,7 @@ impl Status {
         }
         self.recent.push_front(Recent {
             seq,
+            op: m["op"].as_str().unwrap_or("post").to_owned(),
             at: at_ms / 1000,
             to: m["to"].as_str().unwrap_or_default().to_owned(),
             title: m["title"]
@@ -311,6 +317,8 @@ impl Status {
             msgs_received: 0,
             recent: VecDeque::with_capacity(RECENT_LIMIT),
             msgs_failed: Default::default(),
+            fcm_received: 0,
+            fcm_failed: Default::default(),
             last_msg_at: None,
             notifier_restarts: 0,
             notifiers: vec![],

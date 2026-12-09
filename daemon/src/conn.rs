@@ -334,7 +334,10 @@ async fn hello(
     .await?;
     if let Message::Text(t) = read(ws).await? {
         if let Incoming::Hello { epoch, caps } = protocol::parse(&t)? {
-            bridge.set_server_fcm(caps.iter().any(|c| c == "fcm"));
+            bridge.set_server_fcm(
+                caps.iter().any(|c| c == "fcm"),
+                caps.iter().any(|c| c == "fcm_id"),
+            );
             if !epoch.is_empty() {
                 return Ok(epoch);
             }
@@ -669,7 +672,7 @@ impl Engine {
                             }
                             icons.entry(sha).or_default().push(response);
                         }
-                        Command::Ack(seq, err, response) => {
+                        Command::Ack(seq, err, fcm, response) => {
                             send(
                                 &mut ws,
                                 Outgoing::Ack {
@@ -684,7 +687,13 @@ impl Engine {
                                     .update(|s| s.ack = seq)
                                     .map_err(Disconnect::State)?;
                                 if let Some(e) = err {
-                                    *self.stats.borrow_mut().msgs_failed.entry(e).or_default() += 1;
+                                    let mut s = self.stats.borrow_mut();
+                                    let failed = if fcm {
+                                        &mut s.fcm_failed
+                                    } else {
+                                        &mut s.msgs_failed
+                                    };
+                                    *failed.entry(e).or_default() += 1;
                                 }
                             }
                             let _ = response.send(());
@@ -703,7 +712,11 @@ impl Engine {
                         Message::Text(t) => match protocol::parse(&t)? {
                             Incoming::Message { seq, ts, m } => {
                                 let mut s = self.stats.borrow_mut();
-                                s.msgs_received += 1;
+                                if m["op"] == "fcm" {
+                                    s.fcm_received += 1;
+                                } else {
+                                    s.msgs_received += 1;
+                                }
                                 s.last_msg_at = Some(wall());
                                 // Finish and acknowledge the buffered prefix, then reconnect for
                                 // the tail. Keep reading icon replies even during very large replays.
@@ -764,30 +777,35 @@ impl Engine {
                     // it; an older server would drop the connection on an
                     // unknown frame, causing a reconnect loop.
                     if !self.bridge.server_fcm() {
-                        if pending.is_some() || want_status {
-                            self.bridge
-                                .set_status(serde_json::json!({"mcs":"server_unsupported"}));
+                        if pending.is_some() || want_status.is_some() {
+                            self.bridge.set_status(serde_json::json!(
+                                {"mcs":"server_unsupported","error":"server_unsupported"}
+                            ));
                         }
                     } else {
                         if let Some(p) = pending {
                             match p {
-                                crate::fcm::Pending::Enable(c) => {
+                                crate::fcm::Pending::Enable { creds: c, mode, id } => {
+                                    use crate::fcm::CredsMode;
                                     send(
                                         &mut ws,
                                         Outgoing::FcmCreds {
                                             android_id: &c.android_id,
                                             security_token: &c.security_token,
+                                            refresh: mode == CredsMode::Refresh,
+                                            resume: mode == CredsMode::Resume,
+                                            id,
                                         },
                                     )
                                     .await?;
                                 }
-                                crate::fcm::Pending::Disable => {
-                                    send(&mut ws, Outgoing::FcmDisable).await?;
+                                crate::fcm::Pending::Disable { id } => {
+                                    send(&mut ws, Outgoing::FcmDisable { id }).await?;
                                 }
                             }
                         }
-                        if want_status {
-                            send(&mut ws, Outgoing::FcmStatus).await?;
+                        if let Some(id) = want_status {
+                            send(&mut ws, Outgoing::FcmStatus { id }).await?;
                         }
                     }
                 }
@@ -940,7 +958,7 @@ async fn deliver_messages(
             };
         }
         let (done, ack) = oneshot::channel();
-        tx.send(Command::Ack(seq, err, done))
+        tx.send(Command::Ack(seq, err, m["op"] == "fcm", done))
             .await
             .map_err(io::Error::other)?;
         ack.await.map_err(io::Error::other)?;
