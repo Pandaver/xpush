@@ -128,9 +128,7 @@ final class Dispatcher {
     }
 
     private void post(Request r, Target target) throws Exception {
-        boolean enabled = (boolean) Hidden.call(Hidden.method(manager, "areNotificationsEnabled", S),
-                service, r.pkg);
-        if (!enabled) throw new Failure("notifications_disabled", "App notifications are disabled");
+        if (!notificationsEnabled(r)) throw new Failure("notifications_disabled", "App notifications are disabled");
         String id = channelId(r.channel);
         NotificationChannel current = channel(r, id);
         if (current == null || !target.channels.contains(id)) {
@@ -149,6 +147,16 @@ final class Dispatcher {
         Notification n = presentation.build(target.context, r, id, icon);
         Hidden.call(Hidden.method(manager, "enqueueNotificationWithTag", S, S, S, I, Notification.class, I),
                 service, r.pkg, r.pkg, r.tag, r.id, n, r.user);
+    }
+
+    private boolean notificationsEnabled(Request r) throws Exception {
+        try {
+            return (boolean) Hidden.call(manager.getMethod("areNotificationsEnabled", S), service, r.pkg);
+        } catch (NoSuchMethodException e) {
+            // Android 17 dropped areNotificationsEnabled(String); the uid variant exists since Android 7.
+            return (boolean) Hidden.call(Hidden.method(manager, "areNotificationsEnabledForPackage", S, I),
+                    service, r.pkg, Process.myUid());
+        }
     }
 
     static String channelId(String name) throws Exception {
