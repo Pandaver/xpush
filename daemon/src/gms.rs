@@ -6,15 +6,19 @@
 //! waking the radio for nothing. So while the relay is confirmed healthy we
 //! reject GMS's connections to mtalk with iptables (owner match on the primary
 //! user's GMS uid, whose check-in the server uses): ports 5228-5230 everywhere
-//! and 443 to the resolved mtalk hosts, its fallback. A local REJECT never
-//! reaches the radio. GMS's own messages (Find My Device, sign-in prompts) then
-//! arrive through the relay and are injected into GMS.
+//! and 443 to the mtalk hosts, its fallback, as resolved on any network since
+//! start. A local REJECT never reaches the radio. The chain is updated in
+//! place and never emptied while a block is in force: GMS retries the moment
+//! the network changes, which is exactly when the rules are refreshed. GMS's
+//! own messages (Find My Device, sign-in prompts) then arrive through the relay
+//! and are injected into GMS.
 //!
 //! When in doubt, GMS gets its connection back. A block is only put in place
 //! after a status frame on the current server connection, from a server that
 //! advertises "fcm_gms", says the relay is healthy. Without such a confirmation
 //! (offline, or a new connection not yet answered) an existing block is kept
-//! for `UNCONFIRMED_GRACE_MS` at most. The setting, a paused takeover and a
+//! for `UNCONFIRMED_GRACE_MS` at most, also when the connection drops while the
+//! block's rules are being refreshed. The setting, a paused takeover and a
 //! server-side outage of `DOWN_GRACE_MS` lift it at once. Rules are removed on
 //! start, on exit, by the supervisor after the daemon dies, and on uninstall.
 //! A block only counts as lifted once OUTPUT no longer jumps to the chain.
@@ -61,6 +65,9 @@ pub const UNCONFIRMED_GRACE_MS: u64 = 10 * 60 * 1000;
 pub const DOWN_GRACE_MS: u64 = 5 * 60 * 1000;
 /// Re-resolve the mtalk hosts at most this often.
 const RESOLVE_MS: u64 = 5 * 60 * 1000;
+/// mtalk addresses kept per run: each network resolves to its own, and GMS may
+/// still hold the previous network's.
+const MAX_ADDRS: usize = 64;
 /// Seconds an iptables call may wait for the xtables lock.
 const LOCK_WAIT: &str = "5";
 
@@ -187,10 +194,7 @@ pub async fn run(
             if resolve_due {
                 resolved_at = Some(now);
                 dns_pending = false;
-                let fresh = resolve_hosts().await;
-                if !fresh.is_empty() {
-                    ips = fresh;
-                }
+                merge(&mut ips, resolve_hosts().await);
                 // Resolving takes a while: decide again on what is true now.
                 want = evaluate(&state, &bridge, &store, &clock);
             }
@@ -198,18 +202,27 @@ pub async fn run(
             if want.is_ok() && bridge.unconfirmed_since().is_none() {
                 net_pending = false;
                 let conn = bridge.conn_gen();
+                let was_applied = state.applied.get();
                 state.dirty.set(true);
                 match apply(&ips).await {
-                    // The connection that confirmed it went away meanwhile:
-                    // this block was never confirmed, take it down again.
-                    Ok(()) if bridge.conn_gen() != conn || bridge.unconfirmed_since().is_some() => {
-                        want = Err("waiting");
-                    }
-                    Ok(()) => {
-                        if !state.applied.replace(true) {
+                    Ok(added) => {
+                        let lost =
+                            bridge.conn_gen() != conn || bridge.unconfirmed_since().is_some();
+                        if !keeps_after_apply(was_applied, lost) {
+                            want = Err("waiting");
+                        } else if !was_applied {
+                            state.applied.set(true);
                             log.write(
                                 "info",
                                 &format!("gms: blocked ({} mtalk addresses)", ips.len()),
+                            );
+                        } else if added > 0 {
+                            log.write(
+                                "info",
+                                &format!(
+                                    "gms: {added} mtalk addresses added ({} in all)",
+                                    ips.len()
+                                ),
                             );
                         }
                     }
@@ -249,8 +262,8 @@ pub async fn run(
             (true, Some(t)) if fired_for != Some(t) => Some((t, t + UNCONFIRMED_GRACE_MS)),
             _ => None,
         };
-        // Wait for something that can change the decision. Radio edges and
-        // network changes while no block is in force are not.
+        // Wait for something that can change the decision. Radio edges, policy
+        // rule churn and network changes while no block is in force are not.
         loop {
             tokio::select! {
                 _ = &mut updated => {}
@@ -265,7 +278,9 @@ pub async fn run(
                     // rule events: take them all as one.
                     loop {
                         match ev {
-                            Ok(Event::Change | Event::Rules)
+                            // A default-network switch made by a policy rule
+                            // arrives as Change; other rule churn is Rules.
+                            Ok(Event::Change)
                             | Err(broadcast::error::RecvError::Lagged(_)) => changed = true,
                             Ok(_) => {}
                             Err(broadcast::error::RecvError::Closed) => {
@@ -287,7 +302,7 @@ pub async fn run(
                     // Cached addresses belong to the old network either way.
                     dns_pending = true;
                     // Re-evaluate only while rules are (or may be) in the
-                    // kernel: rebuild a block, or retry a failed removal.
+                    // kernel: refresh a block, or retry a failed removal.
                     if !(state.applied.get() || state.dirty.get()) {
                         continue;
                     }
@@ -369,6 +384,22 @@ async fn resolve_hosts() -> Vec<IpAddr> {
     ips
 }
 
+/// Adds freshly resolved addresses to the ones already known, keeping the most
+/// recently seen `MAX_ADDRS`. A failed lookup adds nothing and drops nothing.
+fn merge(ips: &mut Vec<IpAddr>, fresh: Vec<IpAddr>) {
+    ips.retain(|ip| !fresh.contains(ip));
+    ips.extend(fresh);
+    let extra = ips.len().saturating_sub(MAX_ADDRS);
+    ips.drain(..extra);
+}
+
+/// Whether a block stays after its rules were applied. A new block whose
+/// connection went away meanwhile was never confirmed: take it down again. One
+/// already in force only had its rules refreshed: keep it, within the grace.
+fn keeps_after_apply(was_applied: bool, lost: bool) -> bool {
+    was_applied || !lost
+}
+
 /// The iptables binaries, with whether each is the IPv6 one.
 type Tables<'a> = &'a [(&'a str, bool)];
 const TABLES: Tables<'static> = &[("iptables", false), ("ip6tables", true)];
@@ -438,23 +469,22 @@ async fn must(bin: &str, a: &[String]) -> io::Result<String> {
     }
 }
 
-/// (Re)builds the chain with the current addresses and hooks it in for the
-/// primary user's GMS. On any failure everything is rolled back.
-async fn apply(ips: &[IpAddr]) -> io::Result<()> {
+/// Brings the chain to the current addresses and hooks it in for the primary
+/// user's GMS; returns how many rules it added. On any failure everything is
+/// rolled back.
+async fn apply(ips: &[IpAddr]) -> io::Result<usize> {
     let uid = std::fs::metadata(GMS_DATA)
         .map_err(|e| io::Error::other(format!("GMS not found: {e}")))?
         .uid();
     apply_in(TABLES, uid, ips).await
 }
 
-async fn apply_in(tables: Tables<'_>, uid: u32, ips: &[IpAddr]) -> io::Result<()> {
+async fn apply_in(tables: Tables<'_>, uid: u32, ips: &[IpAddr]) -> io::Result<usize> {
     let result = async {
+        let mut added = 0;
         for &(bin, v6) in tables {
             let _ = ipt(bin, &args(&["-N", CHAIN])).await;
-            must(bin, &args(&["-F", CHAIN])).await?;
-            for rule in reject_rules(ips, v6) {
-                must(bin, &rule).await?;
-            }
+            added += sync_chain(bin, &reject_rules(ips, v6)).await?;
             // Hook in exactly this uid: drop jumps for any other (a GMS
             // reinstall changes the uid) and duplicates, add ours if missing.
             let ours = jump("-A", uid);
@@ -470,13 +500,83 @@ async fn apply_in(tables: Tables<'_>, uid: u32, ips: &[IpAddr]) -> io::Result<()
                 must(bin, &jump("-I", uid)).await?;
             }
         }
-        Ok(())
+        Ok(added)
     }
     .await;
     if result.is_err() {
         let _ = clear_in(tables).await;
     }
     result
+}
+
+/// Makes the chain hold exactly `want` without ever emptying it: missing rules
+/// are appended first, then anything else (stale, duplicate, foreign) is
+/// deleted. Returns how many rules it appended.
+async fn sync_chain(bin: &str, want: &[Vec<String>]) -> io::Result<usize> {
+    let present: Vec<Vec<String>> = must(bin, &args(&["-S", CHAIN]))
+        .await?
+        .lines()
+        .map(|l| l.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+        .filter(|a| a.first().is_some_and(|f| f == "-A") && a.get(1).is_some_and(|c| c == CHAIN))
+        .collect();
+    let keys: Vec<Option<RuleKey>> = want.iter().map(|r| rule_key(r)).collect();
+    let mut added = 0;
+    for (rule, key) in want.iter().zip(&keys) {
+        if !present.iter().any(|p| rule_key(p) == *key) {
+            must(bin, rule).await?;
+            added += 1;
+        }
+    }
+    let mut kept: Vec<RuleKey> = Vec::new();
+    for rule in present {
+        match rule_key(&rule) {
+            Some(k) if keys.iter().flatten().any(|w| *w == k) && !kept.contains(&k) => kept.push(k),
+            _ => {
+                must(bin, &unhook(rule)).await?;
+            }
+        }
+    }
+    Ok(added)
+}
+
+/// What a chain rule rejects: its destination (None: any) and port range.
+type RuleKey = (Option<IpAddr>, String);
+
+/// The key of one of our reject rules, as built by `reject_rules` or as
+/// printed by `-S` (`-d 1.2.3.4/32 -p tcp -m tcp --dport 443 -j REJECT
+/// --reject-with tcp-reset`); None for anything else.
+fn rule_key(rule: &[String]) -> Option<RuleKey> {
+    let mut dest = None;
+    let (mut port, mut tcp, mut reject, mut reset) = (None, false, false, false);
+    let mut it = rule.iter().skip(2);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-d" => {
+                let v = it.next()?;
+                let (addr, len) = v.split_once('/').unwrap_or((v, ""));
+                let ip: IpAddr = addr.parse().ok()?;
+                let full = if ip.is_ipv6() { "128" } else { "32" };
+                if !(len.is_empty() || len == full) {
+                    return None;
+                }
+                dest = Some(ip);
+            }
+            "-p" => tcp = it.next()? == "tcp",
+            "-m" => {
+                if it.next()? != "tcp" {
+                    return None;
+                }
+            }
+            "--dport" => port = Some(it.next()?.clone()),
+            "-j" => reject = it.next()? == "REJECT",
+            "--reject-with" => reset = it.next()? == "tcp-reset",
+            _ => return None,
+        }
+    }
+    if !(tcp && reject && reset) {
+        return None;
+    }
+    Some((dest, port?))
 }
 
 /// The OUTPUT rules (from `-S OUTPUT`) that jump to the chain.
@@ -492,6 +592,7 @@ fn hooks(listing: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The `-D` form of a rule as `-S` printed it.
 fn unhook(mut rule: Vec<String>) -> Vec<String> {
     rule[0] = "-D".into();
     rule
@@ -760,13 +861,15 @@ mod tests {
         );
     }
 
-    /// A stand-in for iptables that keeps OUTPUT's jumps to our chain in a
-    /// file and fails any call whose arguments contain the text in
-    /// `<name>.failon`.
+    /// A stand-in for iptables that keeps OUTPUT's jumps to our chain and the
+    /// chain's rules (printed the way `-S` prints them) in files, and fails any
+    /// call whose arguments contain the text in `<name>.failon`.
     fn fake_iptables(dir: &std::path::Path, name: &str) -> String {
         let path = dir.join(name);
         let script = r#"#!/bin/sh
-d=$(dirname "$0"); n=$(basename "$0"); state="$d/$n.state"; touch "$state"
+d=$(dirname "$0"); n=$(basename "$0"); state="$d/$n.state"; chain="$d/$n.chain"
+touch "$state" "$chain"
+case "$n" in *6) plen=128;; *) plen=32;; esac
 [ "$1" = "-w" ] && shift 2
 all="$*"; echo "$all" >> "$d/$n.calls"
 if [ -s "$d/$n.failon" ] && case "$all" in *"$(cat "$d/$n.failon")"*) true;; *) false;; esac; then exit 1; fi
@@ -774,6 +877,11 @@ case "$1 $2" in
   "-S OUTPUT") echo "-P OUTPUT ACCEPT"; [ -e "$d/$n.big" ] && yes "-A OUTPUT -j oem_out" | head -n 8000; cat "$state";;
   "-I OUTPUT") shift 3; echo "-A OUTPUT $*" >> "$state";;
   "-D OUTPUT") shift 2; grep -vxF -- "-A OUTPUT $*" "$state" > "$state.t"; mv "$state.t" "$state";;
+  "-S XPUSH_GMS") echo "-N XPUSH_GMS"; cat "$chain";;
+  "-A XPUSH_GMS") echo "$all" | sed -E "s#^-A XPUSH_GMS -p tcp -d ([^ ]+) #-A XPUSH_GMS -d \\1/$plen -p tcp #; s# --dport # -m tcp --dport #" >> "$chain";;
+  "-D XPUSH_GMS") shift 2; awk -v r="-A XPUSH_GMS $*" '!x && $0 == r { x = 1; next } { print }' "$chain" > "$chain.t"; mv "$chain.t" "$chain";;
+  "-F XPUSH_GMS") : > "$chain";;
+  "-X XPUSH_GMS") rm -f "$chain";;
 esac
 exit 0
 "#;
@@ -785,6 +893,137 @@ exit 0
 
     fn jumps(dir: &std::path::Path, name: &str) -> String {
         std::fs::read_to_string(dir.join(format!("{name}.state"))).unwrap_or_default()
+    }
+
+    fn chain(dir: &std::path::Path, name: &str) -> String {
+        std::fs::read_to_string(dir.join(format!("{name}.chain"))).unwrap_or_default()
+    }
+
+    fn calls(dir: &std::path::Path, name: &str) -> String {
+        std::fs::read_to_string(dir.join(format!("{name}.calls"))).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_refresh_never_empties_the_chain() {
+        let dir = tempfile_dir("refresh");
+        let (v4, v6) = (fake_iptables(&dir, "ipt4"), fake_iptables(&dir, "ipt6"));
+        let tables: &[(&str, bool)] = &[(&v4, false), (&v6, true)];
+        let a: IpAddr = "142.250.107.188".parse().unwrap();
+        let b: IpAddr = "64.233.189.188".parse().unwrap();
+        let c: IpAddr = "2404:6800:4008:c07::bc".parse().unwrap();
+        assert_eq!(apply_in(tables, 10132, &[a]).await.unwrap(), 3);
+        let port = "-A XPUSH_GMS -p tcp -m tcp --dport 5228:5230 -j REJECT --reject-with tcp-reset";
+        let rule_a =
+            "-A XPUSH_GMS -d 142.250.107.188/32 -p tcp -m tcp --dport 443 -j REJECT --reject-with tcp-reset";
+        assert_eq!(chain(&dir, "ipt4"), format!("{port}\n{rule_a}\n"));
+        let before = calls(&dir, "ipt4").len();
+
+        // New addresses go in before anything comes out; nothing is flushed,
+        // and a duplicate port rule goes without the port ever being open.
+        std::fs::write(
+            dir.join("ipt4.chain"),
+            format!("{port}\n{port}\n{rule_a}\n"),
+        )
+        .unwrap();
+        assert_eq!(apply_in(tables, 10132, &[b, c]).await.unwrap(), 2);
+        let later = calls(&dir, "ipt4")[before..].to_owned();
+        assert!(!later.contains("-F"), "{later}");
+        let add_b = later.find("-A XPUSH_GMS -p tcp -d 64.233.189.188").unwrap();
+        let drop_a = later.find("-D XPUSH_GMS -d 142.250.107.188/32").unwrap();
+        assert!(add_b < drop_a, "{later}");
+        // Only the duplicate port rule was deleted, the other stayed in place.
+        assert_eq!(
+            later
+                .lines()
+                .filter(|l| l.starts_with("-D XPUSH_GMS -p tcp"))
+                .count(),
+            1,
+            "{later}"
+        );
+        assert_eq!(
+            chain(&dir, "ipt4"),
+            format!(
+                "{port}\n-A XPUSH_GMS -d 64.233.189.188/32 -p tcp -m tcp --dport 443 -j REJECT --reject-with tcp-reset\n"
+            )
+        );
+        assert!(chain(&dir, "ipt6").contains("-d 2404:6800:4008:c07::bc/128 -p tcp"));
+
+        // Unchanged: a pure check, no edits.
+        let before = calls(&dir, "ipt4").len();
+        assert_eq!(apply_in(tables, 10132, &[b, c]).await.unwrap(), 0);
+        let later = calls(&dir, "ipt4")[before..].to_owned();
+        assert!(
+            !later.contains("XPUSH_GMS -p") && !later.contains("-D "),
+            "{later}"
+        );
+    }
+
+    #[test]
+    fn reads_listed_rules() {
+        let key = |l: &str| rule_key(&l.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+        let tail = "-p tcp -m tcp --dport 443 -j REJECT --reject-with tcp-reset";
+        assert_eq!(
+            key(&format!("-A XPUSH_GMS -d 108.177.98.188/32 {tail}")),
+            Some((Some("108.177.98.188".parse().unwrap()), "443".into()))
+        );
+        assert_eq!(
+            key(&format!(
+                "-A XPUSH_GMS -d 2404:6800:4008:c07::bc/128 {tail}"
+            )),
+            Some((
+                Some("2404:6800:4008:c07::bc".parse().unwrap()),
+                "443".into()
+            ))
+        );
+        assert_eq!(
+            key("-A XPUSH_GMS -p tcp -m tcp --dport 5228:5230 -j REJECT --reject-with tcp-reset"),
+            Some((None, "5228:5230".into()))
+        );
+        // Built and listed forms agree.
+        let ips: Vec<IpAddr> = vec!["108.177.98.188".parse().unwrap()];
+        assert_eq!(
+            rule_key(&reject_rules(&ips, false)[1]),
+            key(&format!("-A XPUSH_GMS -d 108.177.98.188/32 {tail}"))
+        );
+        // Anything else is not ours and gets removed.
+        for other in [
+            format!("-A XPUSH_GMS -d 108.177.98.0/24 {tail}"),
+            "-A XPUSH_GMS -p tcp -m tcp --dport 443 -j ACCEPT".to_owned(),
+            "-A XPUSH_GMS -p tcp -m tcp --dport 443 -j REJECT".to_owned(),
+            "-A XPUSH_GMS -p udp -m udp --dport 443 -j REJECT --reject-with tcp-reset".to_owned(),
+            format!("-A XPUSH_GMS -m owner --uid-owner 1 {tail}"),
+            "-A XPUSH_GMS -p tcp -j REJECT --reject-with tcp-reset".to_owned(),
+        ] {
+            assert_eq!(key(&other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn keeps_addresses_from_every_network() {
+        let ip = |i: u32| IpAddr::from(std::net::Ipv4Addr::from(i));
+        let mut ips = vec![ip(1), ip(2)];
+        merge(&mut ips, vec![ip(2), ip(3)]);
+        assert_eq!(ips, vec![ip(1), ip(2), ip(3)]);
+        // A failed lookup changes nothing.
+        merge(&mut ips, vec![]);
+        assert_eq!(ips, vec![ip(1), ip(2), ip(3)]);
+        // Over the cap, the longest unseen go first.
+        merge(&mut ips, (10..10 + MAX_ADDRS as u32).map(ip).collect());
+        assert_eq!(ips.len(), MAX_ADDRS);
+        assert_eq!(ips[0], ip(10));
+        merge(&mut ips, vec![ip(10), ip(1000)]);
+        assert_eq!(ips.len(), MAX_ADDRS);
+        assert_eq!(ips[MAX_ADDRS - 2..], [ip(10), ip(1000)]);
+        assert_eq!(ips[0], ip(12));
+    }
+
+    #[test]
+    fn a_refreshed_block_survives_a_dropped_connection() {
+        // Rules refreshed for a block in force: kept, the grace applies.
+        assert!(keeps_after_apply(true, true));
+        // A new block whose connection went away meanwhile: never confirmed.
+        assert!(!keeps_after_apply(false, true));
+        assert!(keeps_after_apply(false, false));
     }
 
     #[tokio::test]
