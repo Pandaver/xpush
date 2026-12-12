@@ -15,14 +15,15 @@ docker compose up -d
 
 容器以 UID/GID 65532 运行，绑定挂载的 `data/` 必须归它所有，否则启动时报错（按提示执行 `sudo chown -R 65532:65532 data`）。`data/` 里保存数据库、证书私钥和配置，请整个目录备份。
 
-Compose 读取同目录 `.env` 中的两个变量：
+Compose 读取同目录 `.env` 中的三个变量：
 
 | 变量 | 默认 | 用途 |
 |---|---|---|
 | `XPUSH_LISTEN` | `8443` | 宿主机发布地址，写法同 Compose 的端口映射左半部分，例如 `443`、`127.0.0.1:18900` |
 | `XPUSH_MODE` | 空 | `direct` 或 `proxy`，非空时覆盖配置文件的 `mode` |
+| `XPUSH_FCM_KEY` | 空 | FCM 接管的主密钥，32 字节，hex 或 base64；为空时不启用 FCM 接管，见下文“FCM 接管” |
 
-更新：`docker compose pull && docker compose up -d`。从源码构建用 `server/docker-compose.yml`（`docker compose -f server/docker-compose.yml up -d --build`，同样读取上面两个变量）。
+更新：`docker compose pull && docker compose up -d`。从源码构建用 `server/docker-compose.yml`（`docker compose -f server/docker-compose.yml up -d --build`，同样读取上面三个变量）。
 
 > 宿主机有 IPv6、而 Docker 网桥没有启用 IPv6 时，IPv6 客户端的连接经 docker-proxy 转发，服务端看到的来源地址都是网桥网关。这会让登录限速把所有 IPv6 访问者算作同一个地址。需要准确的来源地址时，为 Docker 启用 IPv6，或只开放 IPv4。
 
@@ -109,13 +110,23 @@ IFS= read -rsp '管理员密码: ' P; echo; printf '%s\n' "$P" | docker compose 
 
 在后台“账号安全”页开启两步验证。用验证器 App 扫码并输入当前的 6 位验证码，将返回的 10 个一次性恢复码离线保存。丢了手机时，可用密码加一个恢复码登录。重新生成恢复码后，旧码立即失效。
 
-使用域名和浏览器信任的正式 HTTPS 证书访问后台时，可以添加通行密钥，例如通过 nginx 反代的入口。用通行密钥登录时，在设备上解锁即可。IP 直连入口支持密码和两步验证。
+使用域名和浏览器信任的正式 HTTPS 证书访问后台时，可以添加通行密钥，例如通过 nginx 反代的入口。用通行密钥登录时不要求输入 PIN，安全密钥碰一下即可；手机、电脑系统自带的通行密钥是否再验证指纹、人脸或锁屏密码由系统决定。IP 直连入口支持密码和两步验证。
 
 如果恢复码也丢了，在服务器的 Compose 目录执行以下命令。命令立即关闭两步验证、删除全部通行密钥并注销所有后台登录。怀疑有人动过后台时，请修改管理员密码，再执行此命令并重新登记自己的验证器和通行密钥。
 
 ```sh
 docker compose exec xpush xpush-server reset-admin-2fa
 ```
+
+## FCM 接管
+
+FCM 接管让服务器以手机的身份连上 Google 推送，把收到的消息经 XPush 转回手机，再由模块交给目标应用。用法见[使用说明](../docs/usage.md#fcm-接管)，实现见[设计文档](../docs/design.md#6-fcm-接管)。
+
+- **启用**：在 `.env` 写 `XPUSH_FCM_KEY`，例如 `echo "XPUSH_FCM_KEY=$(openssl rand -hex 32)" >> .env`，然后 `docker compose up -d`。也可以用 `XPUSH_FCM_KEY_FILE` 指向一个保存密钥的文件。密钥只从环境变量读取，不写进配置文件和数据库。
+- **保管**：各手机的 Google 设备凭据用这个密钥加密后存进数据库。密钥要和 `data/` 一起备份；丢了或换了，已存的凭据就解不开，要到每台手机上重新开启接管。
+- **网络**：服务器要能直接连上 `mtalk.google.com` 的 5228 端口，不经 `HTTPS_PROXY`。国内的服务器连不上，要用海外的服务器。
+- **开启与管理**：接管只能在手机的模块网页里开启。开启后，后台设备详情里可以看连接状态和按应用的统计，暂停、恢复接管，清除凭据，按应用设置转发方式。
+- **日志**：连接的断开原因和时长、每条代收的应用、优先级和序号都记在服务日志里，可以 `docker compose logs xpush | grep fcm` 查看。
 
 ## 设备安装包
 

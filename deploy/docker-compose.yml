@@ -3,6 +3,7 @@ services:
     image: ghcr.io/pandaver/xpush:latest
     environment:
       XPUSH_MODE: ${XPUSH_MODE:-}
+      XPUSH_FCM_KEY: ${XPUSH_FCM_KEY:-}
     ports:
       - "${XPUSH_LISTEN:-8443}:8443"
     volumes:
