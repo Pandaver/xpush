@@ -35,7 +35,6 @@ const (
 	challengeLifetime          = 5 * time.Minute
 	maxPasskeys                = 20
 	flagUP                byte = 0x01
-	flagUV                byte = 0x04
 	flagBE                byte = 0x08
 	flagBS                byte = 0x10
 	flagAT                byte = 0x40
@@ -116,7 +115,7 @@ func (s *Server) loginOptions(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "passkey_needs_domain")
 		return
 	}
-	reply(w, 200, map[string]any{"rpId": rp, "challenge": s.challenges.issue(loginChallenge, rp, "", s.challengeTime()), "timeout": challengeLifetime.Milliseconds(), "userVerification": "required"})
+	reply(w, 200, map[string]any{"rpId": rp, "challenge": s.challenges.issue(loginChallenge, rp, "", s.challengeTime()), "timeout": challengeLifetime.Milliseconds(), "userVerification": "discouraged"})
 }
 
 type wireBytes []byte
@@ -254,7 +253,7 @@ func checkAuth(data []byte, rp string) (flags byte, count uint32, ok bool) {
 		return
 	}
 	flags = data[32]
-	return flags, binary.BigEndian.Uint32(data[33:37]), flags&(flagUP|flagUV) == flagUP|flagUV && (flags&flagBS == 0 || flags&flagBE != 0)
+	return flags, binary.BigEndian.Uint32(data[33:37]), flags&flagUP != 0 && (flags&flagBS == 0 || flags&flagBE != 0)
 }
 
 func registeredID(auth, id []byte) bool {
@@ -383,7 +382,7 @@ func (c *securityCall) registrationOptions(rp string) error {
 		"pubKeyCredParams":       []map[string]any{{"type": "public-key", "alg": -7}, {"type": "public-key", "alg": -8}, {"type": "public-key", "alg": -257}},
 		"timeout":                challengeLifetime.Milliseconds(),
 		"attestation":            "none",
-		"authenticatorSelection": map[string]any{"residentKey": "required", "requireResidentKey": true, "userVerification": "required"},
+		"authenticatorSelection": map[string]any{"residentKey": "required", "requireResidentKey": true, "userVerification": "discouraged"},
 		"excludeCredentials":     exclude,
 	}
 	return nil

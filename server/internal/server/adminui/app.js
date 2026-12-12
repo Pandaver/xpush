@@ -942,7 +942,7 @@ function createPasskey(name, o) {
   if ($('app').hidden) return;
   openDialog({
     title: '添加通行密钥',
-    body: h('p', { class: 'confirm-text' }, '点“创建”后，按浏览器的提示用指纹、面容或设备锁屏密码完成。也可以选择存到手机或密码管理器里。'),
+    body: h('p', { class: 'confirm-text' }, '点“创建”后，按浏览器的提示完成。可以存到这台电脑、手机、密码管理器或安全密钥里。'),
     actions: [{ label: '取消' }, {
       label: '创建', primary: true, onClick: async () => {
         let cred;

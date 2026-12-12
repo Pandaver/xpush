@@ -232,7 +232,7 @@ func TestPasskeyValidation(t *testing.T) {
 			}
 		})
 	}
-	for _, flag := range []byte{0x4c, 0x49, 0x0d, 0x55} {
+	for _, flag := range []byte{0x4c, 0x48, 0x0d, 0x55} {
 		d := k.registration(t, optionsChallenge(), host)
 		d["authenticator_data"] = rawURL.EncodeToString(testAuthData(host, flag, 0, k.id))
 		errorCode(t, a.call(t, "POST", adminBase+"passkeys", regBody(t, d), 400).Body.Bytes(), "bad_passkey")
@@ -269,7 +269,7 @@ func TestPasskeyValidation(t *testing.T) {
 	a.call(t, "POST", adminBase+"passkeys", regBody(t, k.registration(t, opt.Challenge, host)), 201)
 	challenge := getChallenge(t, a, host)
 	client := testClientData(t, challenge, host, "webauthn.get")
-	auth := testAuthData(host, 0x0d, 0, nil)
+	auth := testAuthData(host, 0x09, 0, nil) // user present, not verified
 	bad := func(d map[string]any) {
 		t.Helper()
 		errorCode(t, a.call(t, "POST", adminBase+"login", assertBody(t, d), 401, peer(len(a.app.login.global)+2)).Body.Bytes(), "bad_passkey")
@@ -284,7 +284,7 @@ func TestPasskeyValidation(t *testing.T) {
 		v[field] = val
 		bad(k.assertion(t, v, auth, opt.User.ID))
 	}
-	for _, data := range [][]byte{auth[:36], testAuthData("other.example", 0x0d, 0, nil), testAuthData(host, 5, 0, nil), testAuthData(host, 0x15, 0, nil), testAuthData(host, 0x0c, 0, nil), testAuthData(host, 0x09, 0, nil)} {
+	for _, data := range [][]byte{auth[:36], testAuthData("other.example", 0x0d, 0, nil), testAuthData(host, 5, 0, nil), testAuthData(host, 0x15, 0, nil), testAuthData(host, 0x0c, 0, nil), testAuthData(host, 0x08, 0, nil)} {
 		bad(k.assertion(t, client, data, opt.User.ID))
 	}
 	for _, handle := range []string{"", "AA"} {
