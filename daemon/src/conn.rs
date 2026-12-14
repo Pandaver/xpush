@@ -496,7 +496,7 @@ impl Engine {
             if timeout {
                 self.stats.borrow_mut().pong_timeouts += 1;
             }
-            hb.lost(self.clock.now(), wall(), !reroute);
+            hb.lost(self.clock.now(), !reroute);
             self.sync(&hb)?;
             if matches!(error, Disconnect::Switch) {
                 self.log.write("info", &error.to_string());
@@ -883,8 +883,7 @@ impl Engine {
                         Ok(None) => return Err(Disconnect::AddressRemoved),
                         Ok(Some(n)) => {
                             if n.key != net.key {
-                                hb.lost(self.clock.now(), wall(), false);
-                                hb.connected(&n.key, self.clock.now(), wall());
+                                hb.rekey(&n.key, self.clock.now(), wall());
                                 pong.take();
                                 edges_seen = false;
                                 self.sync(hb).map_err(Disconnect::State)?;

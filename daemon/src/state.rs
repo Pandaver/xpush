@@ -251,7 +251,7 @@ fn status_networks<S: serde::Serializer>(
         map.serialize_entry(
             key,
             &serde_json::json!({"t":n.t,"successes":n.successes,
-            "evidence":n.evidence,"locked_until":n.locked_until}),
+            "locked_until":n.locked_until}),
         )?;
     }
     map.end()

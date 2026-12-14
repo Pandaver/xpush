@@ -1004,7 +1004,7 @@ fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
     }
     assert_eq!(
         data["nets"]["wifi"],
-        json!({"t":240,"successes":2,"evidence":0,"locked_until":until})
+        json!({"t":240,"successes":2,"locked_until":until})
     );
 }
 #[test]
