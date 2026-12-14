@@ -142,9 +142,12 @@ public final class Injector {
         if (!(res instanceof List)) throw new Failure("no_package");
         List<?> list = (List<?>) res;
         ComponentName firstEnabled = null, firebase = null;
+        // The query already applies each component's current enabled state. ai.enabled is
+        // only the manifest default: Instagram declares its Firebase receiver disabled and
+        // turns it on at run time, so checking it would drop the receiver that is live.
         for (Object o : list) {
             ActivityInfo ai = ((ResolveInfo) o).activityInfo;
-            if (ai == null || !ai.enabled) continue;
+            if (ai == null) continue;
             ComponentName cn = new ComponentName(ai.packageName, ai.name);
             if (firstEnabled == null) firstEnabled = cn;
             if (ai.name != null && ai.name.contains("FirebaseInstanceIdReceiver")) firebase = cn;
@@ -166,7 +169,7 @@ public final class Injector {
         if (!(res instanceof List)) throw new Failure("no_package");
         for (Object o : (List<?>) res) {
             ActivityInfo ai = ((ResolveInfo) o).activityInfo;
-            if (ai != null && ai.enabled && GMS.equals(ai.packageName) && ai.name != null
+            if (ai != null && GMS.equals(ai.packageName) && ai.name != null
                     && ai.name.endsWith("GmsIntentOperationService$PersistentInternalReceiver")) {
                 return new ComponentName(ai.packageName, ai.name);
             }
