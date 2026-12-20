@@ -159,13 +159,18 @@ impl Delivery {
     // and swallow the broadcast, so thaw it first and hold it thawed across the
     // injection plus a short processing window; the freezer re-freezes after.
     async fn deliver_inject(&self, seq: u64, m: &Value) -> Outcome {
+        // Stay awake through the thaw window too. Its sleeps run on a clock that stops in
+        // suspend, so without this the phone could sleep mid-window: the app is re-frozen and
+        // this delivery, and every one queued behind it, waits for the next wake.
+        let _guard = self.locks.guard();
         let request = json!({"op":"fcm","seq":seq,"m":m});
         let files = freeze::freeze_files(m["to"].as_str().unwrap_or(""));
         let hold = (!files.is_empty()).then(move || {
             tokio::task::spawn_local(async move {
-                // Self-bounded (~6s) so a cancelled delivery can never leak a
-                // forever-thawing loop; the caller aborts it earlier.
-                for _ in 0..40 {
+                // Self-bounded (~24 s: two 10 s injection attempts and the 3 s
+                // window) so a cancelled delivery can never leak a forever-thawing
+                // loop; the caller aborts it earlier.
+                for _ in 0..160 {
                     freeze::thaw(&files);
                     sleep(Duration::from_millis(150)).await;
                 }
@@ -187,7 +192,9 @@ impl Delivery {
         if let Some(hold) = hold {
             // Keep the app thawed a little longer so its receiver finishes and
             // posts the notification before the freezer re-freezes it.
-            sleep(Duration::from_millis(3000)).await;
+            if outcome.is_none() {
+                sleep(Duration::from_millis(3000)).await;
+            }
             hold.abort();
         }
         outcome
