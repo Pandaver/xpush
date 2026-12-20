@@ -267,6 +267,90 @@ fn message(seq: u64, payload: Value) -> Value {
     json!({"t":"msg","seq":seq,"ts":12345,"m":payload})
 }
 #[tokio::test(flavor = "current_thread")]
+async fn a_close_while_waiting_for_p_is_not_evidence_but_a_dead_transport_is() {
+    tokio::task::LocalSet::new()
+        .run_until(timeout(Duration::from_secs(30), close_or_reset_scenario()))
+        .await
+        .unwrap();
+}
+async fn close_or_reset_scenario() {
+    let dir = Temp::new();
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = std::process::id().to_string();
+    let clock = Manual::new();
+    let delivery = delivery(&dir.0, clock.clone(), Rc::new(FakePost::default()));
+    let st = Rc::new(state::Store::open(&dir.0, 0).unwrap());
+    let config = Rc::new(state::Config {
+        server: format!("ws://{}/ws", server.local_addr().unwrap()),
+        token: token.clone(),
+        ..Default::default()
+    });
+    let stats = state::Status::new(config.server.clone(), "boottime", Default::default());
+    let (_events, rx) = broadcast::channel(32);
+    let engine = conn::Engine {
+        config,
+        clock: clock.clone(),
+        locks: delivery.locks.clone(),
+        monitor: Rc::new(FakeNet),
+        routes: Rc::new(FakeNet),
+        events: rx,
+        delivery: delivery.clone(),
+        store: st.clone(),
+        stats: stats.clone(),
+        log: delivery.log.clone(),
+        bridge: fcm::Bridge::new(),
+    };
+    let _task = tokio::task::spawn_local(engine.run());
+    let mut peer = accept(&server, &token).await;
+    recv(&mut peer).await;
+    send(&mut peer, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(|| stats.borrow().connected).await;
+    // The server closes the WebSocket while the ping waits for P.
+    clock.set(240_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    peer.close(None).await.unwrap();
+    observed(|| !stats.borrow().connected).await;
+    let mut peer = accept(&server, &token).await;
+    recv(&mut peer).await;
+    send(&mut peer, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(|| stats.borrow().connected).await;
+    assert_eq!(stats.borrow().nets["mobile"].evidence, 0);
+    // The transport dies under the ping instead, and the reconnect is quick.
+    clock.set(480_000);
+    assert_eq!(recv(&mut peer).await, json!({"t":"p"}));
+    drop(peer);
+    observed(|| !stats.borrow().connected).await;
+    let mut peer = accept(&server, &token).await;
+    recv(&mut peer).await;
+    send(&mut peer, json!({"t":"hello_ok","epoch":"e"})).await;
+    observed(|| stats.borrow().nets["mobile"].evidence == 1).await;
+    assert_eq!(st.saved.borrow().nets["mobile"].evidence, 1);
+}
+#[test]
+fn state_from_older_heartbeat_rules_loses_its_locks_on_open() {
+    let dir = Temp::new();
+    let until = clock::wall() + 600_000;
+    // What 0.16.2 wrote: no rules revision, no counters.
+    let old = json!({"epoch":"e","ack":7,"boot_id":"previous-boot",
+        "nets":{"wifi:aa":{"t":171,"successes":3,"locked_until":until,"lock_boot_ms":5}}});
+    let path = dir.0.join("state.json");
+    fs::write(&path, old.to_string()).unwrap();
+    let store = state::Store::open(&dir.0, 1000).unwrap();
+    let disk: state::Saved = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.heartbeat_rules, heartbeat::RULES);
+    assert_eq!(disk.ack, 7);
+    let n = &disk.nets["wifi:aa"];
+    assert_eq!(
+        (n.t, n.successes, n.locked_until, n.lock_boot_ms),
+        (171, 3, 0, 0)
+    );
+    assert_eq!(disk.nets, store.saved.borrow().nets);
+    // A fresh install starts on the current rules.
+    let fresh = Temp::new();
+    let store = state::Store::open(&fresh.0, 0).unwrap();
+    assert_eq!(store.saved.borrow().heartbeat_rules, heartbeat::RULES);
+}
+#[tokio::test(flavor = "current_thread")]
 async fn websocket_epoch_replay_icons_pong_retry_and_auth_stop() {
     tokio::task::LocalSet::new()
         .run_until(timeout(Duration::from_secs(30), replay_scenario()))
@@ -955,6 +1039,7 @@ fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
     let old = state::Saved {
         boot_id: "previous-boot".into(),
         nets: BTreeMap::from([("wifi".into(), n)]),
+        heartbeat_rules: heartbeat::RULES,
         ..Default::default()
     };
     let path = dir.0.join("state.json");
@@ -1004,7 +1089,7 @@ fn status_contract_exposes_unix_lock_deadline_and_reboot_rebase_is_durable() {
     }
     assert_eq!(
         data["nets"]["wifi"],
-        json!({"t":240,"successes":2,"locked_until":until})
+        json!({"t":240,"successes":2,"evidence":0,"locked_until":until})
     );
 }
 #[test]

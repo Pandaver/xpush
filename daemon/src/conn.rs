@@ -72,6 +72,9 @@ impl fmt::Display for AuthDenied {
 impl std::error::Error for AuthDenied {}
 enum Disconnect {
     Io(io::Error),
+    /// The server closed the WebSocket or broke the protocol: the path delivered that, so it is
+    /// no sign of an idle timeout.
+    Protocol(io::Error),
     State(io::Error),
     PongTimeout,
     AddressRemoved,
@@ -86,7 +89,7 @@ impl From<io::Error> for Disconnect {
 impl fmt::Display for Disconnect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e) | Self::State(e) => write!(f, "{e}"),
+            Self::Io(e) | Self::Protocol(e) | Self::State(e) => write!(f, "{e}"),
             Self::PongTimeout => f.write_str("pong timeout"),
             Self::AddressRemoved => f.write_str("local address removed"),
             Self::Replay => f.write_str("continuing bounded replay"),
@@ -496,7 +499,8 @@ impl Engine {
             if timeout {
                 self.stats.borrow_mut().pong_timeouts += 1;
             }
-            hb.lost(self.clock.now(), !reroute);
+            let evidence = !reroute && !matches!(error, Disconnect::Protocol(_));
+            hb.lost(self.clock.now(), evidence);
             self.sync(&hb)?;
             if matches!(error, Disconnect::Switch) {
                 self.log.write("info", &error.to_string());
@@ -716,7 +720,9 @@ impl Engine {
                     let now = self.clock.now();
                     hb.traffic(now);
                     match frame {
-                        Message::Text(t) => match protocol::parse(&t)? {
+                        Message::Text(t) => match protocol::parse(&t)
+                            .map_err(Disconnect::Protocol)?
+                        {
                             Incoming::Message { seq, ts, m } => {
                                 let mut s = self.stats.borrow_mut();
                                 if m["op"] == "fcm" {
@@ -765,7 +771,9 @@ impl Engine {
                                 }
                             }
                             Incoming::Hello { .. } => {
-                                return Err(io::Error::other("duplicate hello_ok").into())
+                                return Err(Disconnect::Protocol(io::Error::other(
+                                    "duplicate hello_ok",
+                                )))
                             }
                             Incoming::FcmStatusRes { status } => {
                                 self.bridge.set_status(status);
@@ -773,8 +781,14 @@ impl Engine {
                             // An unrecognized frame type is never fatal.
                             Incoming::Unknown => {}
                         },
-                        Message::Close(_) => return Err(io::Error::other("WS closed").into()),
-                        _ => return Err(io::Error::other("expected text frame").into()),
+                        Message::Close(_) => {
+                            return Err(Disconnect::Protocol(io::Error::other("WS closed")))
+                        }
+                        _ => {
+                            return Err(Disconnect::Protocol(io::Error::other(
+                                "expected text frame",
+                            )))
+                        }
                     }
                 }
                 Ready::Alarm => {}
@@ -883,8 +897,9 @@ impl Engine {
                         Ok(None) => return Err(Disconnect::AddressRemoved),
                         Ok(Some(n)) => {
                             if n.key != net.key {
+                                // A ping in flight keeps its deadline: the connection is
+                                // still unconfirmed.
                                 hb.rekey(&n.key, self.clock.now(), wall());
-                                pong.take();
                                 edges_seen = false;
                                 self.sync(hb).map_err(Disconnect::State)?;
                             }

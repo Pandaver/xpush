@@ -3,13 +3,19 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
-/// How long a failure keeps a network from probing longer intervals. Paths seen in the field
-/// drop idle connections after a varying time, so a probe that passes in a good hour would fail
-/// again later the same day and silently hold back pushes until the next heartbeat.
-const LOCK_SECS: u64 = 7 * 86_400;
-/// A normal ping that went out this much later than T came from a late alarm. Its failure shows
-/// only that the late idle was too long, not T.
-const LATE_SECS: u64 = 60;
+/// Probing pause after T was lowered, or after a probe failed once. A single failure can be a
+/// router reboot or a WAN redial rather than the idle timeout, so the pause is short.
+const SHORT_LOCK_SECS: u64 = 86_400;
+/// Probing pause after the probe failed again: the target really is past the idle timeout, and
+/// trying it daily would leave pushes stuck on a dead connection every day.
+const LONG_LOCK_SECS: u64 = 7 * 86_400;
+/// A ping that went out this much later than its interval came from a late alarm. Its failure
+/// shows only that the late silence was too long, not the interval.
+const LATE_MS: u64 = 60_000;
+/// Revision of the rules that produced saved network state. 0.16.2 (revision 0) lowered T and
+/// locked probing for a week after any single quick reconnect, so a router that drops every
+/// connection once a night drove T down without a way back; its locks are discarded on upgrade.
+pub const RULES: u32 = 1;
 
 // Deadlines use boot milliseconds. The wall-clock field is only a reboot bridge.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -17,6 +23,11 @@ const LATE_SECS: u64 = 60;
 pub struct Network {
     pub t: u64,
     pub successes: u8,
+    /// Quick reconnects after failed normal pings in a row, each on the connection that the
+    /// previous one opened.
+    pub evidence: u8,
+    /// Failed probes since the last successful one.
+    pub probe_fails: u8,
     pub locked_until: u64,
     pub lock_boot_ms: u64,
 }
@@ -59,10 +70,26 @@ impl Limits {
     }
 }
 
+/// Brings state saved under older rules in line with these.
+pub fn upgrade(nets: &mut Networks, rules: u32) {
+    if rules >= RULES {
+        return;
+    }
+    for n in nets.values_mut() {
+        n.locked_until = 0;
+        n.lock_boot_ms = 0;
+        n.evidence = 0;
+        n.probe_fails = 0;
+    }
+}
+
 pub fn restore_locks(nets: &mut Networks, same_boot: bool, now: u64, wall: u64) {
     for n in nets.values_mut() {
         if !same_boot {
-            n.lock_boot_ms = now + n.locked_until.saturating_sub(wall).min(LOCK_SECS) * 1000;
+            // Write the bounded deadline back so a clock far behind cannot extend it again.
+            let left = n.locked_until.saturating_sub(wall).min(LONG_LOCK_SECS);
+            n.lock_boot_ms = now + left * 1000;
+            n.locked_until = wall + left;
         }
         if n.lock_boot_ms <= now {
             n.lock_boot_ms = 0;
@@ -78,30 +105,56 @@ pub enum Ping {
     Piggyback,
 }
 
+/// The ping in flight.
+#[derive(Clone, Copy)]
+struct Sent {
+    kind: Ping,
+    /// Seconds of silence before it went out.
+    idle: u64,
+    /// It went out more than LATE_MS after its interval.
+    late: bool,
+    /// The connection moved to another network key while it was in flight: its outcome still
+    /// decides whether the connection lives, but teaches neither key anything.
+    rekeyed: bool,
+}
+
+/// A lost ping on its way to the reconnect that shows whether the network itself was fine.
+struct Candidate {
+    key: String,
+    at: u64,
+    sent: Sent,
+}
+
 pub struct Heartbeat {
     pub nets: Networks,
     pub key: String,
     pub pending: Option<(Ping, u64)>,
-    /// Seconds of silence before the pending ping went out.
-    pending_idle: u64,
+    sent: Option<Sent>,
     last_io: u64,
     last_radio_sec: Option<u64>,
-    /// Network, loss time, kind and pending_idle of a lost ping, until the reconnect shows
-    /// whether the network itself was fine.
-    evidence_candidate: Option<(String, u64, Ping, u64)>,
+    candidate: Option<Candidate>,
+    /// Silence, in seconds, that the ping behind the current key's one piece of evidence failed
+    /// at. The next ping waits at least this long, so its outcome says whether that silence
+    /// really is too long: an early piggyback would pass and wipe the evidence every time.
+    evidence_idle: u64,
     limits: Limits,
 }
 impl Heartbeat {
-    pub fn new(nets: Networks, limits: Limits) -> Self {
+    pub fn new(mut nets: Networks, limits: Limits) -> Self {
+        // A restart ends the connection a pending failure would have to repeat on.
+        for n in nets.values_mut() {
+            n.evidence = 0;
+        }
         Self {
             nets,
             limits,
             key: String::new(),
             pending: None,
-            pending_idle: 0,
+            sent: None,
             last_io: 0,
             last_radio_sec: None,
-            evidence_candidate: None,
+            candidate: None,
+            evidence_idle: 0,
         }
     }
     pub fn connected(&mut self, key: &str, now: u64, wall: u64) {
@@ -109,6 +162,7 @@ impl Heartbeat {
         self.last_io = now;
         self.last_radio_sec = None;
         self.pending = None;
+        self.sent = None;
         let max = self.limits.max(key);
         let n = self
             .nets
@@ -118,37 +172,65 @@ impl Heartbeat {
                 ..Network::default()
             });
         n.t = n.t.clamp(self.limits.min, max);
-        if let Some((old, since, kind, idle)) = self.evidence_candidate.take() {
-            // A quick reconnect on the same network means the path dropped the idle connection,
-            // and it was already gone by the time the ping went out. Go below that idle time at
-            // once: every extra failure leaves pushes stuck on a dead connection for minutes.
-            // A failed probe keeps T, which is still the longest interval known to work.
-            if old == key && now.saturating_sub(since) <= 15_000 {
-                if kind == Ping::Probe {
-                    Self::lock(n, now, wall);
-                } else if idle <= n.t + LATE_SECS {
-                    let base = n.t.min(idle);
-                    let t = (base - base.div_ceil(4)).max(self.limits.min);
-                    // At the floor there is nothing to protect; a lock would only keep a
-                    // network hit by one fluke from ever probing again.
-                    if t < n.t {
-                        n.t = t;
-                        Self::lock(n, now, wall);
-                    }
+        let Some(Candidate { key: old, at, sent }) = self.candidate.take() else {
+            return;
+        };
+        // A quick reconnect on the same network means the connection was gone by the time the
+        // ping went out, while the network itself works. That is the idle timeout, or a one-off
+        // such as a router reboot or a WAN redial; only a repeat on the connection the reconnect
+        // opened tells them apart.
+        if old != key || now.saturating_sub(at) > 15_000 {
+            if let Some(previous) = self.nets.get_mut(&old) {
+                previous.evidence = 0;
+            }
+        } else if sent.late {
+            // The long silence failed, which says nothing about the interval.
+            n.evidence = 0;
+        } else if sent.kind == Ping::Probe {
+            // T is still the longest interval known to work.
+            n.probe_fails = n.probe_fails.saturating_add(1);
+            let secs = if n.probe_fails >= 2 {
+                LONG_LOCK_SECS
+            } else {
+                SHORT_LOCK_SECS
+            };
+            Self::lock(n, now, wall, secs);
+        } else {
+            n.evidence = n.evidence.saturating_add(1);
+            if n.evidence == 1 {
+                self.evidence_idle = sent.idle;
+            } else {
+                n.evidence = 0;
+                // Go below the silence that failed in one step rather than creeping down, so
+                // the idle timeout costs one more stuck window, not several.
+                let base = n.t.min(sent.idle);
+                let t = (base - base.div_ceil(4)).max(self.limits.min);
+                // At the floor there is nothing to protect; a lock would only keep a network
+                // hit by flukes from ever probing again.
+                if t < n.t {
+                    n.t = t;
+                    Self::lock(n, now, wall, SHORT_LOCK_SECS);
                 }
             }
         }
     }
     /// The open connection now counts as another network, e.g. once the Wi-Fi gateway's MAC is
     /// known. Nothing was sent, so its idle time carries over: the NAT still sees one connection.
+    /// A ping in flight keeps its deadline.
     pub fn rekey(&mut self, key: &str, now: u64, wall: u64) {
-        let last_io = self.last_io;
-        self.lost(now, false);
+        let (last_io, pending, sent) = (self.last_io, self.pending, self.sent);
+        if let Some(n) = self.nets.get_mut(&self.key) {
+            n.evidence = 0;
+        }
         self.connected(key, now, wall);
         self.last_io = last_io;
+        self.pending = pending;
+        self.sent = sent.map(|s| Sent { rekeyed: true, ..s });
     }
     pub fn connect_failed(&mut self) {
-        self.evidence_candidate = None;
+        if let Some(c) = self.candidate.take() {
+            self.nets.get_mut(&c.key).unwrap().evidence = 0;
+        }
     }
     pub fn traffic(&mut self, now: u64) {
         self.last_io = now;
@@ -170,7 +252,18 @@ impl Heartbeat {
         Some(self.last_io + interval * 1000)
     }
     fn start(&mut self, kind: Ping, now: u64) -> Option<Ping> {
-        self.pending_idle = now.saturating_sub(self.last_io) / 1000;
+        let idle = now.saturating_sub(self.last_io);
+        let interval = match kind {
+            Ping::Probe => self.probe_target(now),
+            _ => None,
+        }
+        .unwrap_or(self.nets[&self.key].t);
+        self.sent = Some(Sent {
+            kind,
+            idle: idle / 1000,
+            late: idle > interval * 1000 + LATE_MS,
+            rekeyed: false,
+        });
         self.last_io = now;
         self.pending = Some((kind, now));
         Some(kind)
@@ -205,7 +298,11 @@ impl Heartbeat {
         if self.last_radio_sec.replace(second) == Some(second) {
             return None;
         }
-        let threshold = (self.nets[&self.key].t * 750).max(60_000);
+        let n = &self.nets[&self.key];
+        let mut threshold = (n.t * 750).max(60_000);
+        if n.evidence > 0 {
+            threshold = threshold.max(self.evidence_idle.min(n.t) * 1000);
+        }
         if idle < threshold {
             return None;
         }
@@ -220,30 +317,56 @@ impl Heartbeat {
         }
         self.pending = None;
         self.last_io = now;
+        if self.sent.take().is_some_and(|s| s.rekeyed) {
+            return true;
+        }
         let n = self.nets.get_mut(&self.key).unwrap();
         match kind {
             Ping::Probe => {
                 n.t = self.limits.raised(&self.key, n.t);
                 n.successes = 0;
+                n.evidence = 0;
+                n.probe_fails = 0;
             }
             Ping::Backstop | Ping::Piggyback => {
                 // Both normal send paths require at least three quarters of T idle.
                 n.successes = n.successes.saturating_add(1).min(3);
+                n.evidence = 0;
             }
         }
         true
     }
-    fn lock(n: &mut Network, now: u64, wall: u64) {
-        n.lock_boot_ms = now + LOCK_SECS * 1000;
-        n.locked_until = wall + LOCK_SECS;
+    /// Never shortens a longer lock already in place. Only the boot-time deadline is compared;
+    /// the Unix one is derived from it, so a wall clock that moved cannot revive an old lock.
+    fn lock(n: &mut Network, now: u64, wall: u64, secs: u64) {
+        let until = n.lock_boot_ms.max(now + secs * 1000);
+        n.lock_boot_ms = until;
+        n.locked_until = wall + (until - now).div_ceil(1000);
         n.successes = 0;
     }
     pub fn lost(&mut self, now: u64, eligible_for_evidence: bool) {
-        if let Some((kind, _)) = self.pending.take() {
-            self.nets.get_mut(&self.key).unwrap().successes = 0;
+        self.pending = None;
+        let sent = self.sent.take();
+        let Some(n) = self.nets.get_mut(&self.key) else {
+            return;
+        };
+        match sent {
             // Leaving the network or failing to get back says nothing about its idle timeout.
-            self.evidence_candidate =
-                eligible_for_evidence.then(|| (self.key.clone(), now, kind, self.pending_idle));
+            Some(sent) if eligible_for_evidence && !sent.rekeyed => {
+                n.successes = 0;
+                self.candidate = Some(Candidate {
+                    key: self.key.clone(),
+                    at: now,
+                    sent,
+                });
+            }
+            Some(_) => {
+                n.successes = 0;
+                n.evidence = 0;
+            }
+            // The connection ended some other way, so the next failure no longer follows on
+            // from the last: a reboot and a redial on the same night stay two one-offs.
+            None => n.evidence = 0,
         }
     }
 }

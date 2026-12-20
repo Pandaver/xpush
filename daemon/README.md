@@ -51,7 +51,7 @@ xpushd 在 Android 上以 root 运行，维持一条 TLS 1.3 WebSocket 连接，
 
 `rmnet*` 和 `ccmni*` 共用 `mobile`。Wi-Fi 优先使用 `wifi:<网关 MAC>`，邻居记录缺失时用 `wifi`；其他接口使用接口名。按低 16 位 netId 匹配策略规则并从表号减 1000 得到 ifindex。无法映射的标签只在当前连接位于 mobile 时接受。射频监听从 sysfs 解析 idletimer 设备路径，用 socket BPF 在进入用户态前过滤；路径不可读时按 change 动作粗筛，装载过滤器失败时仍可在用户态识别事件。[Android 内核 idletimer 实现](https://android.googlesource.com/kernel/common/+/58dd6e42a8f9a0bfd47e5a5ba5fd2b4276381f58/net/netfilter/xt_IDLETIMER.c)
 
-每个网络在同一 T 上取得三次兜底成功后可以试探，搭车成功不累计。心跳失败后，15 s 内在同一网络重新完成 hello 才构成超时证据，换网或重连失败只清零成功数。试探的证据维持 T 并锁定试探 7 天；普通心跳的证据把 T 降到 B − ⌈B/4⌉（不低于下限），B 取 T 与这次心跳发出时空闲秒数的较小者，一次就降，T 确实变小时锁定 7 天。空闲比 T 多出 60 s 以上的心跳来自晚到的闹钟，不算证据。在途连接换了网络键时沿用原空闲计时。进程内用 BOOTTIME 计算期限，state.json 附上 boot ID 和 Unix 截止秒。重启守护进程沿用本次开机的 BOOTTIME，跨手机重启时按 Unix 截止恢复剩余时间，最多恢复 7 天。
+每个网络在同一 T 上取得三次成功后可以试探，兜底和搭车都算。心跳失败后，15 s 内在同一网络重新完成 hello 才构成超时证据，换网或重连失败清零成功数和证据。试探的证据维持 T，第一次锁定试探 1 天，试探成功前再失败锁定 7 天。普通心跳要连续两次证据才下调：第二次必须是第一次证据重连上的连接的第一次心跳，它至少等到第一次失败时的空闲（不超过 T）才发，搭车也不提前；中间心跳成功、连接因别的原因断开、换网络键或守护进程重启都清零。等 P 时服务器正常关闭或协议错误不算证据。下调到 B − ⌈B/4⌉（不低于下限），B 取 T 与第二次心跳发出时空闲秒数的较小者，T 确实变小时锁定 1 天，不缩短已有的锁。空闲比它的间隔（T 或试探目标）多出 60 s 以上的心跳来自晚到的闹钟，不算证据，试探也不计失败。在途连接换了网络键时沿用原空闲计时，等 P 的心跳保留期限但不计入学习。state.json 的 `heartbeat_rules` 低于当前版本时清掉锁定、证据和试探失败数，T 和成功数保留。进程内用 BOOTTIME 计算期限，state.json 附上 boot ID 和 Unix 截止秒。重启守护进程沿用本次开机的 BOOTTIME，跨手机重启时按 Unix 截止恢复剩余时间，最多恢复 7 天。
 
 收到 hello_ok 后先持久化 epoch 切换，再消费补发。已确认的 seq 直接回 ACK；确定性错误在 ACK 的 `err` 中返回。ACK 发送成功后按“临时文件、文件 fsync、rename、父目录 fsync”推进本地序号。等待图标或 notifier 时继续读取同一 WS，包括 P 与后续补发。若补发填满 1024 个待处理位置，先确认已缓冲的前缀，再重连取余下消息。连接在通知执行中断开时，进程保留该 epoch/seq 的在途结果，补发可接续。
 
@@ -62,7 +62,7 @@ xpushd 在 Android 上以 root 运行，维持一条 TLS 1.3 WebSocket 连接，
 启动时将 dex 原子安装到 `/data/local/tmp/xpush/notifier.dex`，内容和权限正确就复用。子进程的 CLASSPATH 通过已打开的目录描述符指向这份 dex。每个子进程另有两个只读内存文件，分别接收当前消息的大图标和小图标；持久图标缓存仍在 root 私有目录。
 
 - 默认配置为 `/data/adb/xpush/config.toml`。`xpushd run --config <path>` 只改变配置来源。数据、锁和日志仍在 `/data/adb/xpush/`。SIGTERM、SIGINT 正常退出码为 0；flock 冲突、配置或运行错误返回非 0。
-- root 执行 `xpushd status` 获取内存 JSON。未启动时输出 `{"running":false}`。`connected_since`、`last_msg_at` 等时间用 Unix 秒，尚无值返回 null。`nets[key]` 给出 `t`（秒）、`successes` 和 `locked_until`（Unix 秒，0 表示没有锁定）。`msgs_received` 包括补发帧，`msgs_failed` 按最终 ACK 的错误分类。
+- root 执行 `xpushd status` 获取内存 JSON。未启动时输出 `{"running":false}`。`connected_since`、`last_msg_at` 等时间用 Unix 秒，尚无值返回 null。`nets[key]` 给出 `t`（秒）、`successes`、`evidence` 和 `locked_until`（Unix 秒，0 表示没有锁定）。`msgs_received` 包括补发帧，`msgs_failed` 按最终 ACK 的错误分类。
 - 用 `xpushd notify '{"to":"目标包名","title":"本地测试"}'` 测试常驻 notifier、包名单、同包间隔与结果。控制请求使用本地序号；服务端 ACK 只由 WS 消息推进。目录下只有 state.json 保存协议进度和心跳学习，status 由控制 socket 即时生成。
 - 若 `auth_failed=true`，修正配置后向 status 中的 pid 发送 SIGHUP，或重启守护进程。SIGHUP 先校验新配置；成功后在同一 flock 下重建连接和 notifier，保留已持久化的学习与 ACK，以及进程内统计。
 - 排查功耗时先关闭 WebUI，记录观察窗两端的 status，按增量计算兜底占比 `Δping_backstop / (Δping_backstop + Δping_radio_on + Δping_probe + Δping_piggyback)`；`ping_radio_on` 是发出时射频已经开着的兜底心跳，不算单独唤醒。同时检查 `alarm_clock`、`uevent_active`、`iface`、`pong_timeouts` 和 `notifier_restarts`。在 root 调试终端可查看 `/proc/<pid>/task/`、`/proc/<pid>/fdinfo/`、两份轮转日志和系统唤醒统计；持续运行诊断工具会改变测量条件。

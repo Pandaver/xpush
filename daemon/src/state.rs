@@ -1,7 +1,7 @@
 use crate::{
     clock::wall,
     diagnostics::{Device, Radio, Root},
-    heartbeat::{restore_locks, Limits, Networks},
+    heartbeat::{restore_locks, upgrade, Limits, Networks, RULES},
     log::Log,
 };
 use serde::{Deserialize, Serialize};
@@ -124,6 +124,8 @@ pub struct Saved {
     pub ack: u64,
     pub nets: Networks,
     pub boot_id: String,
+    /// Revision of the heartbeat rules that wrote `nets`; see `heartbeat::RULES`.
+    pub heartbeat_rules: u32,
     /// Block GMS's own FCM connection while the takeover is healthy; None means
     /// the default, on.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,6 +145,7 @@ impl Store {
             Ok(b) => serde_json::from_slice(&b).map_err(io::Error::other)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Saved {
                 boot_id: id.clone(),
+                heartbeat_rules: RULES,
                 ..Saved::default()
             },
             Err(e) => return Err(e),
@@ -152,6 +155,8 @@ impl Store {
             path,
         };
         store.update(|s| {
+            upgrade(&mut s.nets, s.heartbeat_rules);
+            s.heartbeat_rules = RULES;
             restore_locks(&mut s.nets, s.boot_id == id, now, wall());
             s.boot_id = id;
         })?;
@@ -251,7 +256,7 @@ fn status_networks<S: serde::Serializer>(
         map.serialize_entry(
             key,
             &serde_json::json!({"t":n.t,"successes":n.successes,
-            "locked_until":n.locked_until}),
+            "evidence":n.evidence,"locked_until":n.locked_until}),
         )?;
     }
     map.end()

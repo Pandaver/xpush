@@ -45,9 +45,12 @@ fn radio_three_quarters_minimum_and_same_second_debounce() {
     assert!(!h.pong(251_001));
     h.lost(251_001, true);
     h.connected("mobile", 251_002, 100);
-    // Already at the floor: nothing to lower, so no lock either.
+    // One failure is not enough to act on.
     let n = &h.nets["mobile"];
-    assert_eq!((n.t, n.successes, n.locked_until), (60, 0, 0));
+    assert_eq!(
+        (n.t, n.successes, n.evidence, n.locked_until),
+        (60, 0, 1, 0)
+    );
 }
 
 #[test]
@@ -109,8 +112,8 @@ fn probe_waits_for_full_idle_and_first_eligible_radio_can_win() {
             h.connected("mobile", due + 11_000, 501);
             let n = &h.nets["mobile"];
             assert_eq!(
-                (n.t, n.successes, n.locked_until),
-                (601, 0, 501 + LOCK_SECS)
+                (n.t, n.successes, n.probe_fails, n.locked_until),
+                (601, 0, 1, 501 + SHORT_LOCK_SECS)
             );
         }
     }
@@ -143,7 +146,7 @@ fn lock_allows_normal_radio_until_expiry_then_suppresses_it() {
 }
 
 #[test]
-fn failed_piggyback_drops_below_its_own_idle_at_once() {
+fn second_failure_sets_the_new_interval_from_its_own_idle() {
     let mut h = online("mobile");
     let n = h.nets.get_mut("mobile").unwrap();
     (n.t, n.successes) = (965, 2);
@@ -151,12 +154,52 @@ fn failed_piggyback_drops_below_its_own_idle_at_once() {
     assert_eq!(h.radio(at), Some(Ping::Piggyback));
     h.lost(at + 10_001, true);
     h.connected("mobile", at + 11_000, 101);
-    // Gone within 723 s of silence: 723 - ceil(723 / 4) = 542, not 965 - 242.
     let n = &h.nets["mobile"];
     assert_eq!(
-        (n.t, n.successes, n.locked_until),
-        (542, 0, 101 + LOCK_SECS)
+        (n.t, n.successes, n.evidence, n.locked_until),
+        (965, 0, 1, 0)
     );
+    // The second one goes out at T: 965 - ceil(965 / 4) = 723, where the first one's 723 s
+    // of silence would have given 542.
+    let at = timeout(&mut h);
+    h.connected("mobile", at + 1000, 101);
+    let n = &h.nets["mobile"];
+    assert_eq!(
+        (n.t, n.evidence, n.locked_until),
+        (723, 0, 101 + SHORT_LOCK_SECS)
+    );
+}
+#[test]
+fn after_one_failure_the_next_ping_waits_out_the_failed_silence() {
+    // A path that drops connections after 1500 s of silence, with T at 1800 s: an early
+    // piggyback at 1350 s would pass and wipe the evidence every time.
+    let mut h = online("wifi:aa");
+    h.nets.get_mut("wifi:aa").unwrap().t = 1800;
+    let at = timeout(&mut h);
+    h.connected("wifi:aa", at + 1000, 100);
+    let start = h.last_io;
+    assert_eq!(h.radio(start + 1_350_000), None);
+    assert_eq!(h.radio(start + 1_799_999), None);
+    assert_eq!(h.alarm(start + 1_800_000), Some(Ping::Backstop));
+    h.lost(start + 1_810_000, true);
+    h.connected("wifi:aa", start + 1_811_000, 100);
+    assert_eq!(h.nets["wifi:aa"].t, 1350);
+
+    // A first failure below T only holds the next ping back to that silence.
+    let mut h = online("wifi:aa");
+    h.nets.get_mut("wifi:aa").unwrap().t = 1800;
+    let at = h.last_io + 1_400_000;
+    assert_eq!(h.radio(at), Some(Ping::Piggyback));
+    h.lost(at + 10_000, true);
+    h.connected("wifi:aa", at + 11_000, 100);
+    let start = h.last_io;
+    assert_eq!(h.radio(start + 1_399_999), None);
+    assert_eq!(h.radio(start + 1_400_000), Some(Ping::Piggyback));
+    // Surviving that silence clears the evidence and the usual threshold is back.
+    assert!(h.pong(start + 1_400_100));
+    assert_eq!(h.nets["wifi:aa"].evidence, 0);
+    let start = h.last_io;
+    assert_eq!(h.radio(start + 1_350_000), Some(Ping::Piggyback));
 }
 #[test]
 fn three_backstops_unlock_one_probe_and_success_applies_step() {
@@ -171,29 +214,117 @@ fn three_backstops_unlock_one_probe_and_success_applies_step() {
     assert_eq!(h.nets["wifi:aa"].successes, 0);
 }
 #[test]
-fn failed_probe_locks_only_this_key_for_a_week_and_expires_after_suspend() {
+fn failed_probe_locks_a_day_then_a_week_and_only_this_key() {
     let mut h = online("mobile");
+    let fail_probe = |h: &mut Heartbeat, wall: u64| {
+        let at = h.deadline(h.last_io).unwrap();
+        assert_eq!(h.alarm(at), Some(Ping::Probe));
+        h.lost(at + 10_000, true);
+        h.connected("mobile", at + 10_100, wall);
+        at + 10_100
+    };
+    prepare_probe(&mut h);
+    let first = fail_probe(&mut h, 300);
+    let n = &h.nets["mobile"];
+    assert_eq!(
+        (n.t, n.probe_fails, n.locked_until, n.successes),
+        (240, 1, 300 + SHORT_LOCK_SECS, 0)
+    );
+    h.connected("wifi:bb", first + 100, 300);
+    assert_eq!(h.nets["wifi:bb"].locked_until, 0);
+    h.connected("mobile", first + 200, 300);
+    prepare_probe(&mut h);
+    assert_eq!(h.deadline(h.last_io).unwrap() - h.last_io, 240_000);
+    // Once the day is over the same target is tried again; failing twice means a week.
+    h.traffic(first + SHORT_LOCK_SECS * 1000 - 240_000);
+    let second = fail_probe(&mut h, 90_000);
+    let n = &h.nets["mobile"];
+    assert_eq!(
+        (n.t, n.probe_fails, n.locked_until),
+        (240, 2, 90_000 + LONG_LOCK_SECS)
+    );
+    // A later success clears the count.
+    h.traffic(second + LONG_LOCK_SECS * 1000);
     prepare_probe(&mut h);
     let at = h.deadline(h.last_io).unwrap();
     assert_eq!(h.alarm(at), Some(Ping::Probe));
-    let failed = at + 10_000;
-    h.lost(failed, true);
-    assert_eq!(h.nets["mobile"].locked_until, 0);
-    h.connected("mobile", failed + 100, 300);
-    let n = &h.nets["mobile"];
+    assert!(h.pong(at + 1));
+    assert_eq!((h.nets["mobile"].t, h.nets["mobile"].probe_fails), (360, 0));
+}
+#[test]
+fn lowering_never_shortens_a_week_lock_and_a_moved_wall_clock_cannot_revive_one() {
+    let mut h = online("wifi:aa");
+    let n = h.nets.get_mut("wifi:aa").unwrap();
+    (n.t, n.lock_boot_ms, n.locked_until) = (1800, LONG_LOCK_SECS * 1000, 100 + LONG_LOCK_SECS);
+    let mut now = 0;
+    for _ in 0..2 {
+        now = timeout(&mut h) + 1000;
+        h.connected("wifi:aa", now, 200);
+    }
+    let n = &h.nets["wifi:aa"];
+    assert_eq!(n.t, 1350);
+    assert_eq!(n.lock_boot_ms, LONG_LOCK_SECS * 1000);
     assert_eq!(
-        (n.t, n.locked_until, n.successes),
-        (240, 300 + LOCK_SECS, 0)
+        n.locked_until,
+        200 + (LONG_LOCK_SECS * 1000 - now).div_ceil(1000)
     );
-    h.connected("wifi:bb", failed + 200, 300);
-    assert_eq!(h.nets["wifi:bb"].locked_until, 0);
-    h.connected("mobile", failed + 300, 300);
+
+    // The boot-time lock ran out, but the wall clock was set back: the stale Unix deadline
+    // must not survive the new, shorter lock.
+    let mut h = online("wifi:aa");
+    let n = h.nets.get_mut("wifi:aa").unwrap();
+    (n.t, n.lock_boot_ms, n.locked_until) = (1800, 1000, 9_999_999);
+    for _ in 0..2 {
+        now = timeout(&mut h) + 1000;
+        h.connected("wifi:aa", now, 5000);
+    }
+    let n = &h.nets["wifi:aa"];
+    assert_eq!(
+        (n.lock_boot_ms, n.locked_until),
+        (now + SHORT_LOCK_SECS * 1000, 5000 + SHORT_LOCK_SECS)
+    );
+}
+#[test]
+fn a_late_probe_or_a_late_normal_ping_is_not_evidence() {
+    // T 240 s, probe target 360 s, but the alarm only fires at 900 s of silence.
+    let mut h = online("mobile");
     prepare_probe(&mut h);
-    assert_eq!(h.deadline(h.last_io).unwrap() - h.last_io, 240_000);
-    h.traffic(failed + 100 + LOCK_SECS * 1000 - 240_001);
-    assert_eq!(h.deadline(h.last_io).unwrap() - h.last_io, 240_000);
-    h.traffic(failed + 100 + LOCK_SECS * 1000);
-    assert_eq!(h.deadline(h.last_io).unwrap() - h.last_io, 360_000);
+    let due = h.deadline(h.last_io).unwrap();
+    assert_eq!(h.alarm(due + 540_000), Some(Ping::Probe));
+    h.lost(due + 550_000, true);
+    h.connected("mobile", due + 551_000, 100);
+    let n = &h.nets["mobile"];
+    assert_eq!((n.t, n.probe_fails, n.locked_until), (240, 0, 0));
+    // One millisecond inside the margin still counts.
+    let mut h = online("mobile");
+    prepare_probe(&mut h);
+    let due = h.deadline(h.last_io).unwrap();
+    assert_eq!(h.alarm(due + 60_000), Some(Ping::Probe));
+    h.lost(due + 70_000, true);
+    h.connected("mobile", due + 71_000, 100);
+    assert_eq!(h.nets["mobile"].probe_fails, 1);
+}
+#[test]
+fn rekey_keeps_a_ping_in_flight_but_learns_nothing_from_it() {
+    for answered in [true, false] {
+        let mut h = online("wifi");
+        h.nets.get_mut("wifi").unwrap().successes = 2;
+        let at = backstop(&mut h);
+        h.rekey("wifi:aa", at + 2000, 100);
+        // Still waiting for P: no new deadline until it comes or times out.
+        assert!(h.pending.is_some());
+        assert_eq!(h.deadline(at + 2000), None);
+        if answered {
+            assert!(h.pong(at + 3000));
+            assert_eq!(h.deadline(at + 3000), Some(at + 3000 + 240_000));
+        } else {
+            h.lost(at + 10_001, true);
+            h.connected("wifi:aa", at + 11_000, 100);
+        }
+        assert_eq!(h.nets["wifi"].successes, 2);
+        let n = &h.nets["wifi:aa"];
+        assert_eq!((n.successes, n.evidence), (0, 0), "answered {answered}");
+    }
 }
 #[test]
 fn probe_lost_to_a_network_change_or_slow_reconnect_does_not_lock() {
@@ -250,32 +381,95 @@ fn timeout(h: &mut Heartbeat) -> u64 {
     at
 }
 #[test]
-fn one_fast_reconnect_takes_a_quarter_off_and_locks_unless_at_floor() {
-    // 2373 s is the home Wi-Fi interval seen failing in the field; it now drops in one go.
+fn two_fast_reconnects_take_a_quarter_off_and_lock_unless_at_floor() {
     for (initial, expected) in [(240, 180), (120, 90), (80, 60), (60, 60), (2373, 1779)] {
         let mut h = online("wifi:aa");
         h.nets.get_mut("wifi:aa").unwrap().t = initial;
         let at = timeout(&mut h);
         h.connected("wifi:aa", at + 15_000, 200);
+        assert_eq!(h.nets["wifi:aa"].t, initial);
+        let at = timeout(&mut h);
+        h.connected("wifi:aa", at + 15_000, 200);
         let n = &h.nets["wifi:aa"];
         let lock = if expected < initial {
-            200 + LOCK_SECS
+            200 + SHORT_LOCK_SECS
         } else {
             0
         };
-        assert_eq!((n.t, n.locked_until), (expected, lock));
+        assert_eq!((n.t, n.evidence, n.locked_until), (expected, 0, lock));
+    }
+}
+#[test]
+fn a_one_off_reset_between_successes_changes_nothing() {
+    // A router reboot or a WAN redial: one quick reconnect, then pings at T work again.
+    let mut h = online("wifi:aa");
+    h.nets.get_mut("wifi:aa").unwrap().t = 1779;
+    for _ in 0..30 {
+        let at = timeout(&mut h);
+        h.connected("wifi:aa", at + 1000, 200);
+        let at = backstop(&mut h);
+        assert!(h.pong(at + 50));
+    }
+    let n = &h.nets["wifi:aa"];
+    assert_eq!((n.t, n.evidence, n.locked_until), (1779, 0, 0));
+}
+#[test]
+fn failures_on_connections_split_by_other_events_are_not_a_streak() {
+    for scenario in 0..4 {
+        let mut h = online("wifi:aa");
+        h.nets.get_mut("wifi:aa").unwrap().t = 1779;
+        let at = timeout(&mut h);
+        h.connected("wifi:aa", at + 1000, 200);
+        assert_eq!(h.nets["wifi:aa"].evidence, 1);
+        let now = at + 2000;
+        match scenario {
+            // Wi-Fi dropped and came back before the next ping.
+            0 => {
+                h.lost(now, false);
+                h.connected("mobile", now + 10, 200);
+                h.connected("wifi:aa", now + 20, 200);
+            }
+            // The connection broke without a ping, e.g. the server restarted.
+            1 => {
+                h.lost(now, true);
+                h.connected("wifi:aa", now + 10, 200);
+            }
+            // The daemon restarted.
+            2 => {
+                h = Heartbeat::new(h.nets.clone(), Limits::default());
+                h.connected("wifi:aa", now, 200);
+            }
+            // Moved off this key while the connection stayed up.
+            _ => h.rekey("wifi:bb", now, 200),
+        }
+        assert_eq!(h.nets["wifi:aa"].evidence, 0, "scenario {scenario}");
+        if scenario < 3 {
+            let at = timeout(&mut h);
+            h.connected("wifi:aa", at + 1000, 200);
+            let n = &h.nets["wifi:aa"];
+            assert_eq!((n.t, n.evidence), (1779, 1), "scenario {scenario}");
+        }
     }
 }
 #[test]
 fn late_alarm_failure_is_not_evidence_against_t() {
-    for (late, expected) in [(60_999, 1350), (61_000, 1800)] {
+    for (late, expected) in [(60_000, 1350), (60_001, 1800)] {
         let mut h = online("wifi:aa");
         h.nets.get_mut("wifi:aa").unwrap().t = 1800;
+        let at = timeout(&mut h);
+        h.connected("wifi:aa", at + 1000, 200);
         let due = h.deadline(h.last_io).unwrap();
         assert_eq!(h.alarm(due + late), Some(Ping::Backstop));
         h.lost(due + late + 10_000, true);
         h.connected("wifi:aa", due + late + 11_000, 200);
         assert_eq!(h.nets["wifi:aa"].t, expected);
+        if late > 60_000 {
+            // The late failure also cleared the first piece of evidence.
+            assert_eq!(h.nets["wifi:aa"].evidence, 0);
+            let at = timeout(&mut h);
+            h.connected("wifi:aa", at + 1000, 200);
+            assert_eq!(h.nets["wifi:aa"].t, 1800);
+        }
     }
 }
 #[test]
@@ -286,37 +480,167 @@ fn rekey_keeps_the_connection_idle_time() {
     // The new key's T counts from the last real traffic, not from the rekey.
     assert_eq!(h.deadline(200_000), Some(340_000));
     assert_eq!(h.alarm(340_000), Some(Ping::Backstop));
-    h.lost(350_000, true);
-    h.connected("wifi:aa", 351_000, 300);
-    assert_eq!(h.nets["wifi:aa"].t, 180);
 }
 #[test]
 fn slow_failed_or_other_network_reconnect_is_not_evidence() {
-    for scenario in 0..4 {
+    for scenario in 0..5 {
         let mut h = online("mobile");
+        let at = timeout(&mut h);
+        h.connected("mobile", at + 1000, 100);
+        assert_eq!(h.nets["mobile"].evidence, 1);
         match scenario {
             0 => {
                 let at = timeout(&mut h);
                 h.connected("mobile", at + 15_001, 100);
             }
             1 => {
-                let at = timeout(&mut h);
+                timeout(&mut h);
                 h.connect_failed();
-                h.connected("mobile", at + 1000, 100);
             }
             2 => {
                 let at = timeout(&mut h);
                 h.connected("wifi", at + 10, 100);
-                h.connected("mobile", at + 20, 100);
+            }
+            3 => {
+                let at = backstop(&mut h);
+                h.pong(at);
             }
             _ => {
                 let at = backstop(&mut h);
                 h.lost(at + 50, false);
-                h.connected("mobile", at + 100, 100);
             }
         }
         let n = &h.nets["mobile"];
-        assert_eq!((n.t, n.locked_until), (240, 0));
+        assert_eq!(
+            (n.t, n.evidence, n.locked_until),
+            (240, 0, 0),
+            "scenario {scenario}"
+        );
+    }
+}
+#[test]
+fn upgrade_from_older_rules_drops_their_locks() {
+    let mut nets = Networks::from([(
+        "wifi:aa".to_string(),
+        Network {
+            t: 171,
+            successes: 3,
+            evidence: 1,
+            probe_fails: 2,
+            locked_until: 9_999_999,
+            lock_boot_ms: 9_999_999_000,
+        },
+    )]);
+    let kept = nets.clone();
+    upgrade(&mut nets, RULES);
+    assert_eq!(nets, kept);
+    upgrade(&mut nets, 0);
+    let n = &nets["wifi:aa"];
+    assert_eq!(
+        (
+            n.t,
+            n.successes,
+            n.evidence,
+            n.probe_fails,
+            n.locked_until,
+            n.lock_boot_ms
+        ),
+        (171, 3, 0, 0, 0, 0)
+    );
+    // With the lock gone, the stuck interval starts climbing at once.
+    let mut h = Heartbeat::new(nets, Limits::default());
+    h.connected("wifi:aa", 0, 100);
+    assert_eq!(h.deadline(0), Some(291_000));
+}
+
+/// Run on one network. The path drops a connection once it has been silent for `idle_timeout`
+/// seconds, and the router drops every connection once a day. With `radio`, the radio wakes up
+/// every that many milliseconds and pings may piggyback. Returns the number of failed pings and
+/// how often T went down.
+fn simulate(h: &mut Heartbeat, idle_timeout: u64, days: u64, radio: Option<u64>) -> (u64, u64) {
+    const DAY: u64 = 86_400_000;
+    let key = h.key.clone();
+    let mut now = h.last_io;
+    let mut next_reset = now + DAY / 3;
+    let mut next_radio = radio.map_or(u64::MAX, |r| now + r);
+    let mut last_io = now;
+    let (mut failed, mut lowered) = (0, 0);
+    while now < days * DAY {
+        let due = h.deadline(now).unwrap();
+        let t = h.nets[&key].t;
+        let ping = if next_radio < due {
+            now = next_radio;
+            next_radio += radio.unwrap();
+            h.radio(now)
+        } else {
+            now = due;
+            h.alarm(now)
+        };
+        if ping.is_none() {
+            continue;
+        }
+        let reset = next_reset <= now;
+        while next_reset <= now {
+            next_reset += DAY;
+        }
+        if reset || now - last_io > idle_timeout * 1000 {
+            failed += 1;
+            h.lost(now + 10_000, true);
+            now += 11_000;
+            h.connected(&key, now, 100 + now / 1000);
+        } else {
+            assert!(h.pong(now + 100));
+            now += 100;
+        }
+        last_io = now;
+        while next_radio <= now {
+            next_radio += radio.unwrap();
+        }
+        lowered += u64::from(h.nets[&key].t < t);
+    }
+    (failed, lowered)
+}
+#[test]
+fn nightly_router_reset_never_lowers_t_and_a_real_timeout_settles_below_it() {
+    // No idle timeout to speak of: T climbs to the Wi-Fi cap despite the nightly reset.
+    let mut h = online("wifi:aa");
+    h.nets.get_mut("wifi:aa").unwrap().t = 1779;
+    let (_, lowered) = simulate(&mut h, 1_000_000, 30, None);
+    assert_eq!((h.nets["wifi:aa"].t, lowered), (3600, 0));
+
+    // The home Wi-Fi seen in the field: about 32 minutes, starting from where 0.16.2 left T.
+    let mut h = online("wifi:aa");
+    h.nets.get_mut("wifi:aa").unwrap().t = 171;
+    let (failed, lowered) = simulate(&mut h, 1920, 30, None);
+    let t = h.nets["wifi:aa"].t;
+    assert!((1400..1920).contains(&t), "t = {t}");
+    assert_eq!(lowered, 0);
+    // 30 nightly resets, plus the probe past the timeout: once, again a day later, then weekly.
+    assert!(failed <= 30 + 7, "failed = {failed}");
+
+    // The timeout shrinks under a learned T: two failures in a row bring T below it once.
+    let mut h = online("wifi:aa");
+    h.nets.get_mut("wifi:aa").unwrap().t = 1779;
+    let (_, lowered) = simulate(&mut h, 1500, 30, None);
+    let t = h.nets["wifi:aa"].t;
+    assert!((1000..1500).contains(&t), "t = {t}");
+    assert_eq!(lowered, 1);
+}
+#[test]
+fn piggybacks_between_failures_cannot_hide_a_real_timeout() {
+    // The radio wakes every 23 minutes, so pings mostly piggyback before T. The nightly reset
+    // still never lowers T, and a 1500 s timeout under T = 1800 still brings T below it.
+    for (timeout, start) in [(1_000_000, 1779), (1920, 171), (1500, 1800)] {
+        let mut h = online("wifi:aa");
+        h.nets.get_mut("wifi:aa").unwrap().t = start;
+        let (failed, lowered) = simulate(&mut h, timeout, 30, Some(1_380_000));
+        let t = h.nets["wifi:aa"].t;
+        match timeout {
+            1500 => assert!(t < 1500 && lowered >= 1, "t = {t}"),
+            1920 => assert!((1400..1920).contains(&t) && lowered == 0, "t = {t}"),
+            _ => assert_eq!((t, lowered), (3600, 0)),
+        }
+        assert!(failed <= 30 + 10, "timeout {timeout}: failed = {failed}");
     }
 }
 #[test]
@@ -328,17 +652,27 @@ fn restore_after_restart_reboot_and_expiry() {
     h.lost(at + 10_000, true);
     h.connected("mobile", at + 10_000, 1000);
     let saved = serde_json::to_vec(&h.nets).unwrap();
-    // State written by 0.16.1 and earlier still loads; the old counter is simply dropped.
+    // State written by 0.16.2, which had neither counter, still loads.
     let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
-    old["mobile"]["evidence"] = 1.into();
+    let entry = old["mobile"].as_object_mut().unwrap();
+    entry.remove("evidence");
+    entry.remove("probe_fails");
     let mut nets: Networks = serde_json::from_value(old).unwrap();
+    nets.get_mut("mobile").unwrap().probe_fails = 1;
     assert_eq!(nets, h.nets);
     restore_locks(&mut nets, true, at + 10_000, 999_999);
-    assert_eq!(nets["mobile"].lock_boot_ms, at + 10_000 + LOCK_SECS * 1000);
+    assert_eq!(
+        nets["mobile"].lock_boot_ms,
+        at + 10_000 + SHORT_LOCK_SECS * 1000
+    );
+    // A clock far behind the saved deadline cannot stretch a lock past the longest one.
     let mut skewed = nets.clone();
+    skewed.get_mut("mobile").unwrap().locked_until = u64::MAX / 4000;
     restore_locks(&mut skewed, false, 1000, 0);
-    assert_eq!(skewed["mobile"].lock_boot_ms, 1000 + LOCK_SECS * 1000);
-    restore_locks(&mut nets, false, 1000, 1000 + LOCK_SECS - 3);
+    assert_eq!(skewed["mobile"].lock_boot_ms, 1000 + LONG_LOCK_SECS * 1000);
+    // The bound is written back, so the next boot cannot extend it again.
+    assert_eq!(skewed["mobile"].locked_until, LONG_LOCK_SECS);
+    restore_locks(&mut nets, false, 1000, 1000 + SHORT_LOCK_SECS - 3);
     assert_eq!(nets["mobile"].lock_boot_ms, 4000);
     restore_locks(&mut nets, true, 4000, 1);
     assert_eq!(nets["mobile"].locked_until, 0);
