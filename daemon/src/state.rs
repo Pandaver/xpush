@@ -61,7 +61,7 @@ impl Default for Config {
             hb_min: 60,
             hb_step: 120,
             hb_max_mobile: 1680,
-            hb_max_wifi: 3600,
+            hb_max_wifi: 1800,
             log_level: "info".into(),
         }
     }

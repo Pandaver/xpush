@@ -376,7 +376,7 @@ textarea.input{height:auto;min-height:86px;padding:12px 14px;resize:vertical;lin
       <label class="field"><span>最短间隔（秒）</span><input class="input num" id="c_hb_min" inputmode="numeric" placeholder="60"></label>
       <label class="field"><span>调整步长（秒）</span><input class="input num" id="c_hb_step" inputmode="numeric" placeholder="120"></label>
       <label class="field"><span>移动网络上限</span><input class="input num" id="c_hb_max_mobile" inputmode="numeric" placeholder="1680"></label>
-      <label class="field"><span>Wi‑Fi 上限</span><input class="input num" id="c_hb_max_wifi" inputmode="numeric" placeholder="3600"></label>
+      <label class="field"><span>Wi‑Fi 上限</span><input class="input num" id="c_hb_max_wifi" inputmode="numeric" placeholder="1800"></label>
     </div>
     <p class="note">心跳参数一般不用改，留空即使用默认值。</p>
   </details>
@@ -561,7 +561,7 @@ function netName(key) {
 function hbCap(key) {
   const c = cfgBase || {}, num = v => Number.isFinite(v) ? v : null;
   if (key === 'mobile') return num(c.hb_max_mobile) ?? 1680;
-  if (key === 'wifi' || /^wifi:/.test(key)) return num(c.hb_max_wifi) ?? 3600;
+  if (key === 'wifi' || /^wifi:/.test(key)) return num(c.hb_max_wifi) ?? 1800;
   return 600;
 }
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200); }

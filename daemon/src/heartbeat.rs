@@ -48,7 +48,10 @@ impl Default for Limits {
             min: 60,
             step: 120,
             mobile: 1680,
-            wifi: 3600,
+            // A Wi-Fi ping costs next to nothing, while a home router seen in the field drops
+            // connections after 34 to 42 minutes of silence, but not every time: a longer T
+            // passes its probes there and still leaves some pushes stuck.
+            wifi: 1800,
         }
     }
 }

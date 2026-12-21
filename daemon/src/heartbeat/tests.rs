@@ -55,7 +55,7 @@ fn radio_three_quarters_minimum_and_same_second_debounce() {
 
 #[test]
 fn frequent_radio_wakes_raise_t_to_each_network_cap() {
-    for (key, cap) in [("mobile", 1680), ("wifi:aa", 3600), ("tun0", 600)] {
+    for (key, cap) in [("mobile", 1680), ("wifi:aa", 1800), ("tun0", 600)] {
         let mut h = online(key);
         let mut now = 0;
         let mut gaps = [30_000, 45_000, 60_000].into_iter().cycle();
@@ -357,8 +357,8 @@ fn probe_lost_to_a_network_change_or_slow_reconnect_does_not_lock() {
 #[test]
 fn bounds_for_every_interface_and_partial_last_step() {
     for (key, max) in [
-        ("wifi", 3600),
-        ("wifi:mac", 3600),
+        ("wifi", 1800),
+        ("wifi:mac", 1800),
         ("tun0", 600),
         ("mobile", 1680),
     ] {
@@ -375,6 +375,21 @@ fn bounds_for_every_interface_and_partial_last_step() {
         backstop(&mut h);
     }
 }
+#[test]
+fn an_interval_learned_under_a_higher_cap_comes_down_on_connect() {
+    let learned = Network {
+        t: 2537,
+        successes: 3,
+        ..Network::default()
+    };
+    let nets = Networks::from([("wifi:aa".to_string(), learned)]);
+    let mut h = Heartbeat::new(nets, Limits::default());
+    h.connected("wifi:aa", 0, 100);
+    assert_eq!(h.nets["wifi:aa"].t, 1800);
+    assert_eq!(h.deadline(0), Some(1_800_000));
+    // At the cap there is nothing longer to probe.
+    assert_eq!(h.alarm(1_800_000), Some(Ping::Backstop));
+}
 fn timeout(h: &mut Heartbeat) -> u64 {
     let at = backstop(h) + 10_000;
     h.lost(at, true);
@@ -382,7 +397,7 @@ fn timeout(h: &mut Heartbeat) -> u64 {
 }
 #[test]
 fn two_fast_reconnects_take_a_quarter_off_and_lock_unless_at_floor() {
-    for (initial, expected) in [(240, 180), (120, 90), (80, 60), (60, 60), (2373, 1779)] {
+    for (initial, expected) in [(240, 180), (120, 90), (80, 60), (60, 60), (1779, 1334)] {
         let mut h = online("wifi:aa");
         h.nets.get_mut("wifi:aa").unwrap().t = initial;
         let at = timeout(&mut h);
@@ -606,14 +621,22 @@ fn nightly_router_reset_never_lowers_t_and_a_real_timeout_settles_below_it() {
     let mut h = online("wifi:aa");
     h.nets.get_mut("wifi:aa").unwrap().t = 1779;
     let (_, lowered) = simulate(&mut h, 1_000_000, 30, None);
-    assert_eq!((h.nets["wifi:aa"].t, lowered), (3600, 0));
+    assert_eq!((h.nets["wifi:aa"].t, lowered), (1800, 0));
 
     // The home Wi-Fi seen in the field: about 32 minutes, starting from where 0.16.2 left T.
+    // The cap stays under the timeout, so only the nightly resets ever fail a ping.
     let mut h = online("wifi:aa");
     h.nets.get_mut("wifi:aa").unwrap().t = 171;
     let (failed, lowered) = simulate(&mut h, 1920, 30, None);
+    assert_eq!((h.nets["wifi:aa"].t, lowered), (1800, 0));
+    assert!(failed <= 30, "failed = {failed}");
+
+    // A timeout under the cap has to be found by probing.
+    let mut h = online("wifi:aa");
+    h.nets.get_mut("wifi:aa").unwrap().t = 171;
+    let (failed, lowered) = simulate(&mut h, 1500, 30, None);
     let t = h.nets["wifi:aa"].t;
-    assert!((1400..1920).contains(&t), "t = {t}");
+    assert!((1000..1500).contains(&t), "t = {t}");
     assert_eq!(lowered, 0);
     // 30 nightly resets, plus the probe past the timeout: once, again a day later, then weekly.
     assert!(failed <= 30 + 7, "failed = {failed}");
@@ -630,15 +653,15 @@ fn nightly_router_reset_never_lowers_t_and_a_real_timeout_settles_below_it() {
 fn piggybacks_between_failures_cannot_hide_a_real_timeout() {
     // The radio wakes every 23 minutes, so pings mostly piggyback before T. The nightly reset
     // still never lowers T, and a 1500 s timeout under T = 1800 still brings T below it.
-    for (timeout, start) in [(1_000_000, 1779), (1920, 171), (1500, 1800)] {
+    for (timeout, start) in [(1_000_000, 1779), (1500, 171), (1500, 1800)] {
         let mut h = online("wifi:aa");
         h.nets.get_mut("wifi:aa").unwrap().t = start;
         let (failed, lowered) = simulate(&mut h, timeout, 30, Some(1_380_000));
         let t = h.nets["wifi:aa"].t;
-        match timeout {
-            1500 => assert!(t < 1500 && lowered >= 1, "t = {t}"),
-            1920 => assert!((1400..1920).contains(&t) && lowered == 0, "t = {t}"),
-            _ => assert_eq!((t, lowered), (3600, 0)),
+        match (timeout, start) {
+            (1500, 1800) => assert!(t < 1500 && lowered >= 1, "t = {t}"),
+            (1500, _) => assert!((1000..1500).contains(&t) && lowered == 0, "t = {t}"),
+            _ => assert_eq!((t, lowered), (1800, 0)),
         }
         assert!(failed <= 30 + 10, "timeout {timeout}: failed = {failed}");
     }

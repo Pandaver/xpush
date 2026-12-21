@@ -21,7 +21,7 @@ XPUSH_MODE=proxy
 
 ## 2. nginx
 
-**关键：`/ws` 的 `proxy_read_timeout` 和 `proxy_send_timeout` 必须远大于手机最长 60 分钟的心跳间隔**，否则 nginx 会断开空闲连接，手机只能频繁心跳，耗电成倍增加。
+**关键：`/ws` 的 `proxy_read_timeout` 和 `proxy_send_timeout` 必须远大于手机最长 30 分钟的心跳间隔**，否则 nginx 会断开空闲连接，手机只能频繁心跳，耗电成倍增加。
 
 在已配置好 443 和证书的站点 `server { … }` 里加：
 
@@ -91,7 +91,7 @@ XPUSH_MODE=proxy
 - `/module/` 是 root 管理器检查和下载模块更新的地址，不转发的话手机不能在管理器里自动检查更新，后台的升级包也下载不了。
 - 如果 `ssl_session_cache` 在 http 块里已有同名配置会冲突，删掉这里那一行。
 - 用 Caddy、Traefik 等其他反代时，要关闭对上游证书的校验，它们默认会校验，而服务端是自签证书，并让 `/ws` 走 HTTP/1.1。
-- 不要给这个站点套 CDN：多数 CDN 的 WebSocket 空闲超时远小于 60 分钟。站点的 WAF / 防 CC 规则可能误拦长连接，出问题先对该站点关闭。
+- 不要给这个站点套 CDN：多数 CDN 的 WebSocket 空闲超时远小于 30 分钟。站点的 WAF / 防 CC 规则可能误拦长连接，出问题先对该站点关闭。
 
 配好后验证，应返回 401：
 
