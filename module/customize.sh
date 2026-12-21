@@ -45,11 +45,24 @@ apply_preset() {
     } > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
 }
 
+# Up to 0.16.3 every install copied the default heartbeat settings into the config, where they
+# would keep newer defaults from applying. Drop them while all five still hold those values;
+# anything else is the user's own choice.
+drop_old_defaults() {
+    conf=$1 tmp="$1.tmp.$$"
+    for kv in 'initial = 240' 'min = 60' 'step = 120' 'max_mobile = 1680' 'max_wifi = 3600'; do
+        grep -qx "hb_$kv" "$conf" || return 0
+    done
+    sed -E '/^hb_(initial = 240|min = 60|step = 120|max_mobile = 1680|max_wifi = 3600)$/d' "$conf" > "$tmp" &&
+        chmod 600 "$tmp" && mv -f "$tmp" "$conf" || { rm -f "$tmp"; return 1; }
+}
+
 mkdir -p "$DATA" || abort "无法创建配置目录"
 set_perm "$DATA" 0 0 0700
 if [ ! -e "$DATA/config.toml" ]; then
     cp "$MODPATH/config.example.toml" "$DATA/config.toml" || abort "无法初始化配置"
 fi
+drop_old_defaults "$DATA/config.toml" || ui_print "- 没能更新配置里的旧心跳默认值，可在模块网页里清空"
 if [ -f "$MODPATH/preset.toml" ]; then
     apply_preset "$MODPATH/preset.toml" "$DATA/config.toml" || { rm -f "$MODPATH/preset.toml"; abort "安装包里的预置配置无效"; }
     rm -f "$MODPATH/preset.toml"

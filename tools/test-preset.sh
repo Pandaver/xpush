@@ -4,8 +4,8 @@ set -eu
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# Source the production function without executing the KernelSU installation.
-sed -n '/^apply_preset() {$/,/^}$/p' "$root/module/customize.sh" > "$work/functions.sh"
+# Source the production functions without executing the KernelSU installation.
+sed -n '/^[a-z_]*() {$/,/^}$/p' "$root/module/customize.sh" > "$work/functions.sh"
 . "$work/functions.sh"
 cd "$work"
 
@@ -59,3 +59,22 @@ sed 's/wss:/ws:/' base > preset
 reject
 check_merge ''
 echo "apply_preset tests passed"
+
+# The heartbeat defaults that installs up to 0.16.3 wrote go away; a user's own values stay.
+old_config() {
+    printf 'server = "wss://a.example/ws"\nhb_initial = 240\nhb_min = 60\nhb_step = 120\n'
+    printf 'hb_max_mobile = 1680\nhb_max_wifi = %s\nlog_level = "info"\n' "$1"
+}
+old_config 3600 > config
+drop_old_defaults config
+printf 'server = "wss://a.example/ws"\nlog_level = "info"\n' | cmp - config
+[ "$(stat -c '%a' config)" = 600 ]
+for own in 2400 36000; do
+    old_config "$own" > config
+    drop_old_defaults config
+    old_config "$own" | cmp - config
+done
+cp "$root/module/config.example.toml" config
+drop_old_defaults config
+cmp "$root/module/config.example.toml" config
+echo "drop_old_defaults tests passed"
